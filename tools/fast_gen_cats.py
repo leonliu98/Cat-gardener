@@ -1,52 +1,63 @@
-"""Fast cached-segmentation generator for all breeds and outfits."""
+"""Multiprocess cached-segmentation generator for all breeds and outfits."""
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(__file__))
-from generate_cats import BREEDS, segment_sprite, apply_breed_and_outfit
+from generate_cats import BREEDS, PACK_SCALE, apply_breed_and_outfit, clean_base_sprite, pack_cat_sprite
 import generate_cats as gc
 
 
-def fast_generate_all(base_dir: str, out_dir: str):
-    actions = [d for d in sorted(os.listdir(base_dir)) if os.path.isdir(os.path.join(base_dir, d))]
-    seg_cache = {}
+def _process_one_frame(task):
+    base_dir, out_dir, act, fn = task
+    raw_im = Image.open(os.path.join(base_dir, act, fn)).convert("RGBA")
+    im = clean_base_sprite(raw_im, act, fn)
+    arr = np.array(im, dtype=np.float32)
     orig_seg = gc.segment_sprite
+    seg = orig_seg(arr)
 
-    def cached_seg(arr):
-        key = (arr.shape[0], arr.shape[1], int(arr[::16, ::16, 3].sum()))
-        # Use explicit per-frame key set below
-        return orig_seg(arr)
+    def _return_cached(_a, s=seg):
+        return s
 
-    total = 0
+    gc.segment_sprite = _return_cached
+    count = 0
+    try:
+        for breed in BREEDS:
+            for outfit_key, xmas in (("normal", False), ("xmas", True)):
+                dst_act = os.path.join(out_dir, breed, outfit_key, act)
+                os.makedirs(dst_act, exist_ok=True)
+                dst_path = os.path.join(dst_act, fn)
+                if breed == "black" and not xmas:
+                    out_im = im
+                else:
+                    out_im = apply_breed_and_outfit(im, breed, xmas, act)
+                pack_cat_sprite(out_im, PACK_SCALE).save(dst_path, optimize=True)
+                count += 1
+    finally:
+        gc.segment_sprite = orig_seg
+    return count
+
+
+def fast_generate_all(base_dir: str, out_dir: str, only_actions=None):
+    actions = [d for d in sorted(os.listdir(base_dir)) if os.path.isdir(os.path.join(base_dir, d))]
+    if only_actions is not None:
+        actions = [a for a in actions if a in only_actions]
+    tasks = []
     for act in actions:
         src_act = os.path.join(base_dir, act)
         for fn in sorted(os.listdir(src_act)):
-            if not fn.lower().endswith(".png"):
-                continue
-            im = Image.open(os.path.join(src_act, fn)).convert("RGBA")
-            import numpy as np
-            arr = np.array(im, dtype=np.float32)
-            seg = orig_seg(arr)
+            if fn.lower().endswith(".png"):
+                tasks.append((base_dir, out_dir, act, fn))
 
-            def _return_cached(_a, s=seg):
-                return s
-
-            gc.segment_sprite = _return_cached
-            for breed in BREEDS:
-                for outfit_key, xmas in (("normal", False), ("xmas", True)):
-                    dst_act = os.path.join(out_dir, breed, outfit_key, act)
-                    os.makedirs(dst_act, exist_ok=True)
-                    dst_path = os.path.join(dst_act, fn)
-                    if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 100 and act != "hiss":
-                        continue
-                    if breed == "black" and not xmas:
-                        im.save(dst_path)
-                    else:
-                        apply_breed_and_outfit(im, breed, xmas, act).save(dst_path)
-                    total += 1
-    gc.segment_sprite = orig_seg
-    print(f"Fast-generated {total} frames!")
+    total = 0
+    workers = min(12, max(1, (os.cpu_count() or 4) - 2))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_process_one_frame, t) for t in tasks]
+        for f in as_completed(futs):
+            total += f.result()
+    print(f"Fast-generated {total} compact defringed frames across {len(tasks)} source frames!")
 
 
 if __name__ == "__main__":

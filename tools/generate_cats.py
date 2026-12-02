@@ -417,7 +417,7 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
                 draw.ellipse([hx_r - lr * 2, hy_m - lr, hx_r, hy_m + lr], fill=(64, 138, 68, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - lr, hy_m - lr - 3, hx_r + lr + 2, hy_m + 3], fill=(82, 162, 82, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - 3, hy_m - 3, hx_r + 4, hy_m + 4], fill=(235, 64, 64, 255), outline=(62, 38, 27, 255), width=1)
-        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop"):
+        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn"):
             sy, sx = np.where(sweater)
             if len(sy) > 0:
                 dists = (sx - fcx) ** 2 + (sy - fcy) ** 2
@@ -435,26 +435,195 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
     return out
 
 
+PACK_SCALE = 0.65  # 65% of base canvas (~260px max) -> still >1.5x–2.5x supersampled at default/4K scales
+
+
+def clean_base_sprite(im: Image.Image, action_name: str, frame_name: str = "") -> Image.Image:
+    """Remove unkeyed white background bars/holes & edge halos while protecting eyes & props."""
+    arr = np.array(im.convert("RGBA"), dtype=np.uint8).copy()
+    h, w = arr.shape[:2]
+    a = arr[..., 3]
+    r = arr[..., 0].astype(np.int16)
+    g = arr[..., 1].astype(np.int16)
+    b = arr[..., 2].astype(np.int16)
+
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    white_bg = (a > 10) & (cmin > 192) & ((cmax - cmin) < 44)
+
+    # Protect legitimate white sclera (surrounding pupils, or closed/half-open eyes in fall/pet2) and watering can
+    dark_raw = (a > 25) & (cmax < 88)
+    pupil = _find_eye_pupils(white_bg, dark_raw) if white_bg.any() else np.zeros((h, w), dtype=bool)
+    protected = _dilate(pupil, 26)
+    if action_name == "water":
+        # Protect white/silver watering can body
+        yy, xx = np.mgrid[0:h, 0:w]
+        protected |= (yy > int(h * 0.42)) & (xx > int(w * 0.40))
+    elif action_name in ("fall", "pet2"):
+        # Protect only bright eye sclera pixels inside face box (never the hat/fur outer rim!)
+        yy, xx = np.mgrid[0:h, 0:w]
+        protected |= white_bg & (yy < int(h * 0.80)) & (xx > int(w * 0.12)) & (xx < int(w * 0.90))
+
+    # 1a. Remove wall/ledge/leap right-edge & trapped white window-frame patches touching exterior
+    ext = a == 0
+    adj = np.zeros((h, w), dtype=bool)
+    adj[1:, :] |= ext[:-1, :]
+    adj[:-1, :] |= ext[1:, :]
+    adj[:, 1:] |= ext[:, :-1]
+    adj[:, :-1] |= ext[:, 1:]
+    adj[0, :] = True
+    adj[-1, :] = True
+    adj[:, 0] = True
+    adj[:, -1] = True
+
+    erase = np.zeros((h, w), dtype=bool)
+    sy, sx = np.where(white_bg & adj & (~protected))
+    q = list(zip(sy.tolist(), sx.tolist()))
+    for yy, xx in q:
+        erase[yy, xx] = True
+    idx = 0
+    while idx < len(q):
+        cy, cx = q[idx]
+        idx += 1
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and white_bg[ny, nx] and not protected[ny, nx] and not erase[ny, nx]:
+                erase[ny, nx] = True
+                q.append((ny, nx))
+
+    # 1b. Known enclosed white background holes in base_cat climbing/leaping frames (bar between paws / tail loop)
+    if action_name in ("ledge", "leap"):
+        # Unkeyed bright neutral patches not containing pupils and not tiny toe highlights
+        rem_white = white_bg & (~erase) & (~protected)
+        _, wcomps = _connected_components(rem_white)
+        for _, pts in wcomps:
+            if len(pts) >= 120:
+                xs_c = [p[1] for p in pts]
+                ys_c = [p[0] for p in pts]
+                cx_m = sum(xs_c) / len(xs_c)
+                cy_m = sum(ys_c) / len(ys_c)
+                # Exclude anything near main face center if it's big circular sclera missed by pupil check
+                is_arm_gap = (cx_m > w * 0.62 and cy_m < h * 0.25 and (max(xs_c) - min(xs_c)) < 28)
+                is_tail_hole = (action_name == "leap" and cx_m < w * 0.35 and cy_m > h * 0.72)
+                if is_arm_gap or is_tail_hole:
+                    for py, px in pts:
+                        erase[py, px] = True
+
+    # Expand 1px into bright AA fringe directly bordering the erased background patches
+    if erase.any():
+        rim = _dilate(erase, 1) & (a > 0) & (~protected) & (cmin > 145) & ((cmax - cmin) < 55)
+        erase |= rim
+        arr[erase] = 0
+        a = arr[..., 3]
+
+    # 2. For climbing actions, strip remaining 1px bright white outer rim pixels outside dark paw outline
+    if action_name in ("wall", "ledge", "leap", "climb"):
+        ext_c = a == 0
+        adj_c = np.zeros((h, w), dtype=bool)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            ys = slice(max(0, dy), h + min(0, dy))
+            xs = slice(max(0, dx), w + min(0, dx))
+            ys0 = slice(max(0, -dy), h + min(0, -dy))
+            xs0 = slice(max(0, -dx), w + min(0, -dx))
+            adj_c[ys, xs] |= ext_c[ys0, xs0]
+        r = arr[..., 0].astype(np.int16)
+        g = arr[..., 1].astype(np.int16)
+        b = arr[..., 2].astype(np.int16)
+        cmax2 = np.maximum(np.maximum(r, g), b)
+        cmin2 = np.minimum(np.minimum(r, g), b)
+        bright_rim = (a > 0) & adj_c & (~protected) & (cmin2 > 170) & ((cmax2 - cmin2) < 42)
+        arr[bright_rim] = 0
+        # Drop isolated tiny <16px detached dust specks in climbing frames (residual border marks)
+        _, specks = _connected_components(arr[..., 3] > 16)
+        for _, pts in specks:
+            if len(pts) < 16:
+                for py, px in pts:
+                    arr[py, px] = 0
+        a = arr[..., 3]
+
+    # 3. Universal edge defringe on semi-transparent boundary pixels (replaces white-matte RGB with dark/chromatic neighbor)
+    ext2 = a == 0
+    adj2 = np.zeros((h, w), dtype=bool)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+        ys = slice(max(0, dy), h + min(0, dy))
+        xs = slice(max(0, dx), w + min(0, dx))
+        ys0 = slice(max(0, -dy), h + min(0, -dy))
+        xs0 = slice(max(0, -dx), w + min(0, -dx))
+        adj2[ys, xs] |= ext2[ys0, xs0]
+
+    fringe = (a > 0) & (a < 235) & adj2 & (~protected)
+    fy, fx = np.where(fringe)
+    r = arr[..., 0].astype(np.int16)
+    g = arr[..., 1].astype(np.int16)
+    b = arr[..., 2].astype(np.int16)
+    for cy, cx in zip(fy.tolist(), fx.tolist()):
+        if a[cy, cx] < 28:
+            arr[cy, cx] = 0
+            continue
+        y0, y1 = max(0, cy - 2), min(h, cy + 3)
+        x0, x1 = max(0, cx - 2), min(w, cx + 3)
+        patch = arr[y0:y1, x0:x1]
+        ok = patch[..., 3] >= 220
+        if ok.any():
+            cand = patch[ok]
+            lum = cand[:, 0].astype(int) + cand[:, 1].astype(int) + cand[:, 2].astype(int)
+            best = cand[int(np.argmin(lum))]
+            arr[cy, cx, 0] = best[0]
+            arr[cy, cx, 1] = best[1]
+            arr[cy, cx, 2] = best[2]
+        elif (r[cy, cx] + g[cy, cx] + b[cy, cx]) > 420:
+            arr[cy, cx] = 0
+
+    arr[arr[..., 3] == 0] = 0
+    return Image.fromarray(arr, "RGBA")
+
+
+def pack_cat_sprite(im: Image.Image, scale: float = PACK_SCALE) -> Image.Image:
+    """Premultiplied downscale + 256-color FASTOCTREE RGBA quantization (~8x smaller PNG!)."""
+    rgba = np.array(im.convert("RGBA"), dtype=np.float32)
+    rgba[rgba[..., 3] == 0] = 0.0
+    if abs(scale - 1.0) > 1e-3:
+        nw = max(1, int(round(im.width * scale)))
+        nh = max(1, int(round(im.height * scale)))
+        a = rgba[..., 3:4] / 255.0
+        premult = np.empty_like(rgba, dtype=np.uint8)
+        premult[..., :3] = np.clip(rgba[..., :3] * a, 0, 255).astype(np.uint8)
+        premult[..., 3] = np.clip(rgba[..., 3], 0, 255).astype(np.uint8)
+        resized = Image.fromarray(premult, "RGBA").resize((nw, nh), Image.Resampling.LANCZOS)
+        r_arr = np.array(resized, dtype=np.float32)
+        ra = r_arr[..., 3:4]
+        valid = ra[..., 0] > 4
+        out_arr = np.zeros_like(r_arr, dtype=np.uint8)
+        rgb = np.zeros_like(r_arr[..., :3])
+        rgb[valid] = np.clip(r_arr[..., :3][valid] * 255.0 / ra[valid], 0, 255)
+        out_arr[..., :3] = rgb.astype(np.uint8)
+        out_arr[..., 3] = np.where(valid, r_arr[..., 3], 0).astype(np.uint8)
+        im_out = Image.fromarray(out_arr, "RGBA")
+    else:
+        im_out = Image.fromarray(rgba.astype(np.uint8), "RGBA")
+    return im_out.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+
+
 def generate_all(base_dir: str, out_dir: str):
     actions = [d for d in sorted(os.listdir(base_dir)) if os.path.isdir(os.path.join(base_dir, d))]
     total = 0
-    for breed in BREEDS:
-        for outfit_key, xmas in (("normal", False), ("xmas", True)):
-            for act in actions:
-                src_act = os.path.join(base_dir, act)
-                dst_act = os.path.join(out_dir, breed, outfit_key, act)
-                os.makedirs(dst_act, exist_ok=True)
-                for fn in sorted(os.listdir(src_act)):
-                    if not fn.lower().endswith(".png"):
-                        continue
-                    im = Image.open(os.path.join(src_act, fn))
+    for act in actions:
+        src_act = os.path.join(base_dir, act)
+        for fn in sorted(os.listdir(src_act)):
+            if not fn.lower().endswith(".png"):
+                continue
+            raw_im = Image.open(os.path.join(src_act, fn))
+            clean_im = clean_base_sprite(raw_im, act, fn)
+            for breed in BREEDS:
+                for outfit_key, xmas in (("normal", False), ("xmas", True)):
+                    dst_act = os.path.join(out_dir, breed, outfit_key, act)
+                    os.makedirs(dst_act, exist_ok=True)
                     if breed == "black" and not xmas:
-                        out_im = im.convert("RGBA")
+                        out_im = clean_im
                     else:
-                        out_im = apply_breed_and_outfit(im, breed, xmas, act)
-                    out_im.save(os.path.join(dst_act, fn))
+                        out_im = apply_breed_and_outfit(clean_im, breed, xmas, act)
+                    pack_cat_sprite(out_im, PACK_SCALE).save(os.path.join(dst_act, fn), optimize=True)
                     total += 1
-    print(f"Generated {total} cat sprite frames across {len(BREEDS)} breeds x 2 outfits!")
+    print(f"Generated {total} compact defringed cat sprite frames across {len(BREEDS)} breeds x 2 outfits!")
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ def _poly(draw, pts, fill, outline=OUTLINE, width=4):
     spts = [(x * SS, y * SS) for x, y in pts]
     if outline and width > 0:
         # Thick rounded-join stroke by drawing circles at vertices + thick lines
-        w_px = width * SS
+        w_px = max(1, int(round(width * SS)))
         draw.polygon(spts, fill=fill)
         n = len(spts)
         for i in range(n):
@@ -582,6 +582,338 @@ def draw_comic_bubble(kind: str) -> Image.Image:
     return _fin(im, w, h)
 
 
+def _draw_cat_head_hat(d, hcx: float, hcy: float, ear_droop: float = 0.0,
+                       eye_mode: str = "open", mouth_mode: str = "smile",
+                       mouth_scale: float = 1.0, hat_tilt: float = -0.06,
+                       front_facing: bool = False):
+    """Shared cat head, ears, straw hat, eyes, and expressions for new actions."""
+    fur_col = (28, 28, 28, 255)
+    ear_mint = (125, 211, 168, 255)
+    straw_col = (241, 201, 125, 255)
+    straw_band = (220, 168, 86, 255)
+
+    # Far & near ears (matching reference proportions)
+    ed = ear_droop * 12.0
+    if front_facing:
+        ear_l = _catmull_rom([(hcx - 42, hcy - 18), (hcx - 46 - ed, hcy - 54 + ed * 0.7), (hcx - 16, hcy - 36)], 6)
+        ear_r = _catmull_rom([(hcx + 16, hcy - 36), (hcx + 46 + ed, hcy - 54 + ed * 0.7), (hcx + 42, hcy - 18)], 6)
+        _poly(d, ear_l, fur_col, width=5)
+        _poly(d, ear_r, fur_col, width=5)
+        _poly(d, _catmull_rom([(hcx - 38, hcy - 22), (hcx - 41 - ed * 0.7, hcy - 47 + ed * 0.6), (hcx - 21, hcy - 35)], 5), ear_mint, outline=None, width=0)
+        _poly(d, _catmull_rom([(hcx + 21, hcy - 35), (hcx + 41 + ed * 0.7, hcy - 47 + ed * 0.6), (hcx + 38, hcy - 22)], 5), ear_mint, outline=None, width=0)
+    else:
+        ear_f = _catmull_rom([(hcx - 18, hcy - 28), (hcx - 38 - ed, hcy - 58 + ed * 0.6), (hcx + 2, hcy - 42)], 6)
+        _poly(d, ear_f, fur_col, width=5)
+        _poly(d, _catmull_rom([(hcx - 16, hcy - 31), (hcx - 32 - ed * 0.7, hcy - 51 + ed * 0.5), (hcx - 2, hcy - 39)], 5), ear_mint, outline=None, width=0)
+
+    # Chubby round head
+    _ellipse(d, hcx, hcy, 51, 43, fur_col, width=5)
+
+    if not front_facing:
+        ear_n = _catmull_rom([(hcx - 34, hcy - 16), (hcx - 52 - ed, hcy - 48 + ed * 0.7), (hcx - 16, hcy - 36)], 6)
+        _poly(d, ear_n, fur_col, width=5)
+        _poly(d, _catmull_rom([(hcx - 32, hcy - 20), (hcx - 44 - ed * 0.7, hcy - 43 + ed * 0.6), (hcx - 20, hcy - 33)], 5), ear_mint, outline=None, width=0)
+
+    # Straw hat resting snugly between ears
+    hat_cy = hcy - 37
+    _ellipse(d, hcx + (0 if front_facing else -2), hat_cy, 73, 15, straw_col, width=5, rot=hat_tilt)
+    dome = _catmull_rom([
+        (hcx - 40, hat_cy),
+        (hcx - 32, hat_cy - 34),
+        (hcx - 2, hat_cy - 40),
+        (hcx + 28, hat_cy - 32),
+        (hcx + 36, hat_cy),
+    ], 8)
+    _poly(d, dome, straw_col, width=5)
+    _stroke_curve(d, [(hcx - 38, hat_cy - 2), (hcx + 34, hat_cy - 2)], thick=6, fill=straw_band, outline=None, outline_w=0)
+
+    # Eyes
+    eye_specs = (
+        ((hcx - 20, hcy + 1, 15, 16), (hcx + 20, hcy + 1, 15, 16))
+        if front_facing else
+        ((hcx - 4, hcy, 15.5, 16.5), (hcx + 28, hcy - 1, 13.5, 15.5))
+    )
+    for idx_e, (ex, ey, rx, ry) in enumerate(eye_specs):
+        if eye_mode in ("open", "excited"):
+            _ellipse(d, ex, ey, rx, ry, (250, 245, 232, 255), width=4)
+            prx = rx * (0.76 if eye_mode == "excited" else 0.66)
+            pry = ry * (0.80 if eye_mode == "excited" else 0.72)
+            ox = 0.0 if front_facing else 2.5
+            _ellipse(d, ex + ox, ey + 1.5, prx, pry, (16, 16, 16, 255), outline=None, width=0)
+            if eye_mode == "excited":
+                _ellipse(d, ex + ox - 3, ey - 3, 3.2, 3.2, (250, 245, 232, 255), outline=None, width=0)
+        elif eye_mode == "happy":
+            # Happy curved upward squint '^ ^'
+            arc = [(ex - rx * 0.72, ey + 4), (ex - rx * 0.25, ey - 5), (ex + rx * 0.25, ey - 5), (ex + rx * 0.72, ey + 4)]
+            _stroke_curve(d, arc, thick=4.2, fill=OUTLINE, outline=None, outline_w=0)
+        elif eye_mode == "tight":
+            # Tight '> <' squeeze during yawn
+            sgn = 1.0 if idx_e == 0 else -1.0
+            pts = [(ex - sgn * rx * 0.55, ey - 5), (ex + sgn * rx * 0.50, ey + 1), (ex - sgn * rx * 0.55, ey + 6)]
+            _stroke_curve(d, pts, thick=4.2, fill=OUTLINE, outline=None, outline_w=0)
+        elif eye_mode == "half":
+            _ellipse(d, ex, ey + 2, rx * 0.9, ry * 0.72, (250, 245, 232, 255), width=4)
+            _ellipse(d, ex + (0 if front_facing else 2), ey + 3, rx * 0.56, ry * 0.45, (16, 16, 16, 255), outline=None, width=0)
+            _poly(d, [(ex - rx, ey - ry), (ex + rx, ey - ry), (ex + rx, ey + 1), (ex - rx, ey + 1)], fur_col, outline=None, width=0)
+            _stroke_curve(d, [(ex - rx * 0.85, ey + 1), (ex + rx * 0.85, ey + 1)], thick=4, fill=OUTLINE, outline=None, outline_w=0)
+
+    # Nose + Mouth
+    nx = hcx if front_facing else hcx + 14
+    ny = hcy + 12
+    _ellipse(d, nx, ny, 4.2, 2.6, (42, 24, 18, 255), outline=None, width=0)
+    if mouth_mode == "smile":
+        _stroke_curve(d, [(nx - 7, ny + 6), (nx - 2, ny + 9), (nx, ny + 5), (nx + 2, ny + 9), (nx + 7, ny + 6)], thick=2.6, fill=OUTLINE, outline=None, outline_w=0)
+    elif mouth_mode == "o":
+        s = mouth_scale
+        _ellipse(d, nx, ny + 9, 6.5 * s, 6.5 * s, (224, 92, 98, 255), width=3.5)
+    elif mouth_mode == "yawn":
+        s = mouth_scale
+        _ellipse(d, nx, ny + 11, 11.5 * s, 14.5 * s, (224, 92, 98, 255), width=4)
+        _ellipse(d, nx, ny + 16, 7.5 * s, 6.5 * s, (245, 136, 140, 255), outline=None, width=0)
+
+
+def draw_stretch_cat_base(frame_idx: int) -> Image.Image:
+    """6-frame cozy cat bow-stretch (butt lifted high, chest & paws stretched forward)."""
+    w, h = 296, 244
+    im, d = _new(w, h)
+    # t = stretch depth across 6 frames
+    k_stretch = [0.18, 0.62, 1.00, 0.96, 0.56, 0.15][frame_idx]
+    eye_mode = "open" if frame_idx in (0, 5) else ("half" if frame_idx in (1, 4) else "happy")
+
+    fur_col = (28, 28, 28, 255)
+    sweater_col = (140, 216, 176, 255)
+    sweater_rib = (114, 186, 148, 255)
+
+    rump_y = 148 - 22 * k_stretch
+    chest_y = 160 + 28 * k_stretch
+    ground_y = 228
+
+    # Upright curved tail waving gently at top-left
+    tail_wag = [0, -4, -6, 3, 2, 0][frame_idx]
+    tail_poly = _catmull_rom([
+        (68, rump_y + 18), (44, rump_y - 4), (32, rump_y - 46 + tail_wag),
+        (46, rump_y - 78 + tail_wag), (66, rump_y - 72 + tail_wag),
+        (54, rump_y - 42 + tail_wag), (58, rump_y - 4), (82, rump_y + 22),
+    ], 6)
+
+    # Tall hind legs planted at left
+    far_hind = _catmull_rom([(88, rump_y + 22), (96, 198), (94, ground_y - 4), (112, ground_y), (86, ground_y + 2), (76, 194)], 6)
+    near_hind = _catmull_rom([(64, rump_y + 18), (68, 196), (68, ground_y - 2), (90, ground_y + 2), (58, ground_y + 3), (52, 192)], 6)
+
+    # Long bowed torso dipping from high rump down to resting chest
+    torso_poly = _catmull_rom([
+        (58, rump_y + 34), (62, rump_y + 4), (92, rump_y - 6),
+        (134, rump_y + 16 + 22 * k_stretch), (174, chest_y - 10),
+        (182, chest_y + 26), (132, chest_y + 26 - 10 * k_stretch), (88, rump_y + 46),
+    ], 8)
+
+    # Stretched forelegs extending rightward along sill
+    paw_ext = 48 * k_stretch
+    far_fore = _catmull_rom([
+        (168, chest_y + 8), (196 + paw_ext * 0.7, ground_y - 12),
+        (216 + paw_ext, ground_y - 8), (218 + paw_ext, ground_y + 1),
+        (190 + paw_ext * 0.6, ground_y + 2), (162, chest_y + 24),
+    ], 6)
+    near_fore = _catmull_rom([
+        (152, chest_y + 12), (186 + paw_ext * 0.7, ground_y - 8),
+        (212 + paw_ext, ground_y - 4), (214 + paw_ext, ground_y + 4),
+        (180 + paw_ext * 0.6, ground_y + 5), (144, chest_y + 28),
+    ], 6)
+
+    _poly(d, far_hind, fur_col, width=5)
+    _poly(d, far_fore, fur_col, width=5)
+    for p in (tail_poly, torso_poly, near_hind):
+        _poly(d, p, fur_col, width=5)
+    for p in (tail_poly, torso_poly, near_hind):
+        _poly(d, p, fur_col, outline=None, width=0)
+
+    # Mint sweater across dipping chest
+    sw_poly = _catmull_rom([
+        (124, rump_y + 14 + 18 * k_stretch), (168, chest_y - 16),
+        (188, chest_y + 12), (172, chest_y + 32),
+        (128, chest_y + 28 - 8 * k_stretch), (118, chest_y + 4),
+    ], 8)
+    _poly(d, sw_poly, sweater_col, width=5)
+    for rx in range(134, 174, 9):
+        d.line([rx * SS, (chest_y + 18) * SS, (rx + 2) * SS, (chest_y + 26) * SS], fill=sweater_rib, width=2 * SS)
+    _poly(d, near_fore, fur_col, width=5)
+
+    # Head bobbing comfortably with the stretch
+    hcx = 188 + 14 * k_stretch
+    hcy = 128 + 26 * k_stretch
+    _draw_cat_head_hat(d, hcx, hcy, ear_droop=0.15 * k_stretch, eye_mode=eye_mode, mouth_mode="smile", hat_tilt=-0.10)
+    return _fin(im, w, h)
+
+
+def draw_groom_cat_base(frame_idx: int) -> Image.Image:
+    """6-frame cute sitting cat licking paw and wiping cheek/ear."""
+    w, h = 248, 240
+    im, d = _new(w, h)
+    paw_h = [0.25, 0.65, 1.00, 0.72, 1.05, 0.30][frame_idx]
+    lick_lick = frame_idx in (1, 3)
+    tail_wag = [0, 4, 7, 4, -3, -2][frame_idx]
+
+    fur_col = (28, 28, 28, 255)
+    sweater_col = (140, 216, 176, 255)
+    sweater_rib = (114, 186, 148, 255)
+    ground_y = 228
+
+    # Sitting curled tail on right side
+    tail_poly = _catmull_rom([
+        (146, 206), (178, 210), (206, 200 + tail_wag), (218, 178 + tail_wag),
+        (202, 168 + tail_wag), (188, 186 + tail_wag), (168, 196), (144, 194),
+    ], 6)
+    _poly(d, tail_poly, fur_col, width=5)
+
+    # Plump upright sitting body
+    body_poly = _catmull_rom([
+        (84, 212), (82, 168), (98, 138), (150, 138), (164, 172), (160, 216), (122, 224),
+    ], 8)
+    _poly(d, body_poly, fur_col, width=5)
+
+    # Mint sweater on sitting torso
+    sw_poly = _catmull_rom([
+        (84, 184), (92, 138), (154, 138), (162, 186), (122, 194),
+    ], 8)
+    _poly(d, sw_poly, sweater_col, width=5)
+    for rx in range(96, 152, 9):
+        d.line([rx * SS, 180 * SS, rx * SS, 188 * SS], fill=sweater_rib, width=2 * SS)
+
+    # Left hind/front grounded paw + planted left arm
+    _ellipse(d, 98, ground_y - 4, 16, 9, fur_col, width=4)
+    _ellipse(d, 144, ground_y - 4, 16, 9, fur_col, width=4)
+    _poly(d, _catmull_rom([(136, 156), (148, 188), (146, ground_y - 2), (130, ground_y - 2), (128, 166)], 6), fur_col, width=4)
+
+    # Head tilted gently toward raised grooming paw
+    hcx = 120 - 4 * paw_h
+    hcy = 104 + 4 * paw_h
+    _draw_cat_head_hat(
+        d, hcx, hcy,
+        ear_droop=0.12 * paw_h,
+        eye_mode="open" if frame_idx in (0, 5) else "happy",
+        mouth_mode="o" if lick_lick else "smile",
+        mouth_scale=0.65,
+        hat_tilt=-0.04 * paw_h,
+        front_facing=True,
+    )
+
+    # Raised grooming paw rubbing cheek/whiskers (drawn OVER edge of face cleanly!)
+    px = 96 + 10 * paw_h
+    py = 172 - 54 * paw_h
+    arm_poly = _catmull_rom([
+        (92, 168), (88, 142), (px - 8, py + 6), (px + 4, py - 8),
+        (px + 13, py + 2), (px + 4, py + 20), (104, 174),
+    ], 6)
+    _poly(d, arm_poly, fur_col, width=5)
+    _ellipse(d, px + 3, py - 1, 9, 8, fur_col, width=4)
+    return _fin(im, w, h)
+
+
+def draw_play_cat_base(frame_idx: int) -> Image.Image:
+    """6-frame playful pounce batting upward at floating snow/sparkles."""
+    w, h = 270, 252
+    im, d = _new(w, h)
+    # 0 crouch -> 1 leap up -> 2 swipe R -> 3 swipe L -> 4 bounce land -> 5 crouch smile
+    jump_y = [0, -14, -22, -16, -2, 0][frame_idx]
+    bat_l = [0.1, 0.75, 0.65, 1.00, 0.25, 0.1][frame_idx]
+    bat_r = [0.1, 0.90, 1.05, 0.60, 0.25, 0.1][frame_idx]
+    tail_lift = [12, 24, 30, 20, 8, 12][frame_idx]
+    ground_y = 236
+
+    fur_col = (28, 28, 28, 255)
+    sweater_col = (140, 216, 176, 255)
+    sweater_rib = (114, 186, 148, 255)
+
+    by = ground_y + jump_y
+    # Swishing excited tail
+    tail_poly = _catmull_rom([
+        (82, by - 26), (56, by - 26 - tail_lift * 0.4), (42, by - 58 - tail_lift),
+        (58, by - 72 - tail_lift), (64, by - 50 - tail_lift), (70, by - 26 - tail_lift * 0.2), (90, by - 16),
+    ], 6)
+    _poly(d, tail_poly, fur_col, width=5)
+
+    # Hind paws pushing off
+    _poly(d, _catmull_rom([(88, by - 30), (80, by - 6), (98, min(ground_y, by + 2)), (112, min(ground_y, by + 2)), (106, by - 24)], 6), fur_col, width=5)
+    _poly(d, _catmull_rom([(136, by - 30), (132, by - 6), (150, min(ground_y, by + 2)), (164, min(ground_y, by + 2)), (152, by - 24)], 6), fur_col, width=5)
+
+    # Springy torso leaning eagerly upward
+    torso_poly = _catmull_rom([
+        (80, by - 14), (84, by - 56), (112, by - 88), (158, by - 86), (168, by - 46), (156, by - 12),
+    ], 8)
+    _poly(d, torso_poly, fur_col, width=5)
+    sw_poly = _catmull_rom([(88, by - 42), (104, by - 86), (158, by - 84), (166, by - 40), (126, by - 34)], 8)
+    _poly(d, sw_poly, sweater_col, width=5)
+    for rx in range(100, 154, 9):
+        d.line([rx * SS, (by - 44) * SS, rx * SS, (by - 36) * SS], fill=sweater_rib, width=2 * SS)
+
+    # Far batting arm
+    ry = by - 58 - 44 * bat_r
+    _poly(d, _catmull_rom([(148, by - 70), (176, by - 78 - 18 * bat_r), (194, ry), (204, ry + 10), (180, by - 62)], 6), fur_col, width=5)
+
+    # Excited tilted-up head
+    _draw_cat_head_hat(
+        d, 138, by - 118,
+        ear_droop=0.0,
+        eye_mode="excited" if frame_idx in (1, 2, 3) else ("happy" if frame_idx == 4 else "open"),
+        mouth_mode="o" if frame_idx in (1, 2, 3) else "smile",
+        mouth_scale=0.85,
+        hat_tilt=-0.10,
+        front_facing=False,
+    )
+
+    # Near batting paw reaching up happily
+    ly = by - 54 - 44 * bat_l
+    _poly(d, _catmull_rom([(108, by - 66), (132, by - 76 - 16 * bat_l), (154, ly), (164, ly + 12), (136, by - 54)], 6), fur_col, width=5)
+    return _fin(im, w, h)
+
+
+def draw_yawn_cat_base(frame_idx: int) -> Image.Image:
+    """5-frame sleepy cat big round yawn before napping."""
+    w, h = 244, 236
+    im, d = _new(w, h)
+    # 0 half-open -> 1 opening -> 2 big peak yawn -> 3 hold yawn -> 4 sleepy close
+    yawn_s = [0.25, 0.72, 1.00, 0.90, 0.15][frame_idx]
+    eye_mode = ["half", "tight", "tight", "tight", "happy"][frame_idx]
+    mouth_mode = "smile" if frame_idx == 4 else ("yawn" if frame_idx >= 1 else "o")
+
+    fur_col = (28, 28, 28, 255)
+    sweater_col = (140, 216, 176, 255)
+    sweater_rib = (114, 186, 148, 255)
+    ground_y = 224
+
+    # Cozy curled tail
+    tail_poly = _catmull_rom([
+        (146, 204), (178, 208), (202, 198), (210, 180), (196, 174), (182, 190), (156, 196),
+    ], 6)
+    _poly(d, tail_poly, fur_col, width=5)
+
+    # Compact loaf/sit body (stretches chest slightly upward at peak yawn)
+    rise = 4.0 * yawn_s
+    body_poly = _catmull_rom([
+        (82, 208), (82, 166), (98, 136 - rise), (150, 136 - rise), (164, 168), (158, 214), (120, 222),
+    ], 8)
+    _poly(d, body_poly, fur_col, width=5)
+    sw_poly = _catmull_rom([(84, 184), (92, 136 - rise), (154, 136 - rise), (160, 184), (122, 192)], 8)
+    _poly(d, sw_poly, sweater_col, width=5)
+    for rx in range(96, 150, 9):
+        d.line([rx * SS, 178 * SS, rx * SS, 186 * SS], fill=sweater_rib, width=2 * SS)
+
+    # Tidy front paws tucked on sill
+    _ellipse(d, 102, ground_y - 4, 15, 8, fur_col, width=4)
+    _ellipse(d, 140, ground_y - 4, 15, 8, fur_col, width=4)
+
+    _draw_cat_head_hat(
+        d, 122, 104 - rise * 1.4,
+        ear_droop=0.45 * yawn_s,
+        eye_mode=eye_mode,
+        mouth_mode=mouth_mode,
+        mouth_scale=max(0.55, yawn_s),
+        hat_tilt=-0.04 * yawn_s,
+        front_facing=True,
+    )
+    return _fin(im, w, h)
+
+
 def main():
     proj = r"d:\Antigravity\window-gardener"
     plants_dir = os.path.join(proj, "assets", "plants")
@@ -607,29 +939,26 @@ def main():
     for kind in ("hiss1", "hiss2", "shock"):
         draw_comic_bubble(kind).save(os.path.join(xmas_dir, f"bubble_{kind}.png"))
 
-    # Generate base_cat/hiss/f01..f08 and recolor into all breeds + outfits!
-    hiss_base = os.path.join(proj, "assets", "base_cat", "hiss")
-    os.makedirs(hiss_base, exist_ok=True)
-    for fi in range(8):
-        draw_hiss_cat_base(fi).save(os.path.join(hiss_base, f"f{fi+1:02d}.png"))
+    # Generate base_cat/{hiss,stretch,groom,play,yawn} and rebuild all compact defringed cats!
+    extra_anims = {
+        "hiss": (8, draw_hiss_cat_base),
+        "stretch": (6, draw_stretch_cat_base),
+        "groom": (6, draw_groom_cat_base),
+        "play": (6, draw_play_cat_base),
+        "yawn": (5, draw_yawn_cat_base),
+    }
+    for act_name, (n_frames, fn_draw) in extra_anims.items():
+        act_base = os.path.join(proj, "assets", "base_cat", act_name)
+        os.makedirs(act_base, exist_ok=True)
+        for fi in range(n_frames):
+            fn_draw(fi).save(os.path.join(act_base, f"f{fi+1:02d}.png"))
 
     import sys
     sys.path.insert(0, os.path.join(proj, "tools"))
-    from generate_cats import BREEDS, apply_breed_and_outfit
-    for breed in BREEDS:
-        for outfit_key, xm in (("normal", False), ("xmas", True)):
-            dst_hiss = os.path.join(proj, "assets", "cats", breed, outfit_key, "hiss")
-            os.makedirs(dst_hiss, exist_ok=True)
-            for fi in range(8):
-                fn = f"f{fi+1:02d}.png"
-                im = Image.open(os.path.join(hiss_base, fn))
-                if breed == "black" and not xm:
-                    out = im.convert("RGBA")
-                else:
-                    out = apply_breed_and_outfit(im, breed, xm, "hiss")
-                out.save(os.path.join(dst_hiss, fn))
+    from fast_gen_cats import fast_generate_all
+    fast_generate_all(os.path.join(proj, "assets", "base_cat"), os.path.join(proj, "assets", "cats"), only_actions=set(extra_anims.keys()))
 
-    print("Generated all new plants, Christmas tree, bubbles, and hiss animations!")
+    print("Generated all new plants, Christmas tree, bubbles, hiss, stretch, groom, play, yawn animations!")
 
 
 if __name__ == "__main__":

@@ -178,6 +178,7 @@ class WindowGardenerEngine:
         self.busy = 0.0
         self.sleep_until = 0
         self.rest_until = 0
+        self._sleep_after_yawn = False
 
         # Garden jobs
         self.job = 0
@@ -770,11 +771,9 @@ class WindowGardenerEngine:
 
     def _current_bitmap(self) -> Bitmap:
         flip = False
-        if self.state == "crawl" and self.dir < 0:
+        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss") and self.dir < 0:
             flip = True
         elif self.state in ("wall", "leap", "ledge") and self.climb_mirror:
-            flip = True
-        elif self.state == "hiss" and self.dir < 0:
             flip = True
         return self.sprites.frame(self.state, self.frame, flip=flip)
 
@@ -823,8 +822,9 @@ class WindowGardenerEngine:
             return
         if self.busy > 38.0 and now >= self.rush_until:
             self.busy = 0.0
-            self.enter_state("sleep")
+            self._sleep_after_yawn = True
             self.sleep_until = now + random.randint(9000, 20000)
+            self.enter_state("yawn")
             self.next_idle_action = self.sleep_until + 2000
             return
         if now < self.rush_until:
@@ -835,22 +835,35 @@ class WindowGardenerEngine:
                 return
 
         r = random.randint(0, 99)
-        if r < 44:
+        if r < 32:
             self.enter_state("crawl")
             self.next_idle_action = now + random.randint(5000, 11000)
-        elif r < 60:
+        elif r < 44:
             self.enter_state("tend")
             self.next_idle_action = now + random.randint(5000, 11000)
-        elif r < 70:
+        elif r < 52:
             self.enter_state("water")
             self.next_idle_action = now + random.randint(5000, 11000)
-        elif r < 84:
+        elif r < 64:
+            self.enter_state("groom")
+            self.next_idle_action = now + random.randint(4500, 9500)
+        elif r < 74:
+            self.enter_state("play")
+            self.next_idle_action = now + random.randint(4000, 8500)
+        elif r < 82:
+            self.enter_state("stretch")
+            self.next_idle_action = now + random.randint(4500, 9000)
+        elif r < 88:
+            self._sleep_after_yawn = False
+            self.enter_state("yawn")
+            self.next_idle_action = now + random.randint(4000, 8500)
+        elif r < 96:
             self.enter_state("rest")
             self.rest_until = now + random.randint(5000, 12000)
             self.next_idle_action = self.rest_until + 3000
         else:
             self.enter_state("idle")
-            self.next_idle_action = now + random.randint(5000, 11000)
+            self.next_idle_action = now + random.randint(4500, 9500)
 
     def _water_stand_dx(self) -> int:
         bmps = self.sprites.actions.get("water", [])
@@ -1079,6 +1092,10 @@ class WindowGardenerEngine:
                 self.frame += 1
             elif adef["loop"]:
                 self.frame = 0
+            elif self.state == "yawn" and self._sleep_after_yawn:
+                self._sleep_after_yawn = False
+                self.enter_state("sleep")
+                break
             else:
                 self.enter_state("idle")
                 break
@@ -1122,11 +1139,11 @@ class WindowGardenerEngine:
         # Idle/walk behavior
         if not self.dragging:
             if self.state == "sleep" and now >= self.sleep_until:
-                self.enter_state("idle")
-                self.next_idle_action = now + random.randint(3000, 6000)
+                self.enter_state("stretch" if random.randint(0, 9) < 7 else "idle")
+                self.next_idle_action = now + random.randint(3500, 7000)
             if self.state == "rest" and now >= self.rest_until:
-                self.enter_state("idle")
-                self.next_idle_action = now + random.randint(3000, 7000)
+                self.enter_state("stretch" if random.randint(0, 9) < 6 else "idle")
+                self.next_idle_action = now + random.randint(3500, 7500)
             if self.state == "crawl" and not self.hovering and not self.climb_up:
                 self.x += self.dir * self.walk_speed * dp * dt
                 if self.x >= self.edge_x1:

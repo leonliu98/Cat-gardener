@@ -10,10 +10,19 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        'tkinter', '_tkinter', 'unittest', 'pydoc', 'doctest', 'sqlite3',
+        'xmlrpc', 'ftplib', 'imaplib', 'poplib', 'smtplib', 'telnetlib',
+        'PIL._avif', 'PIL._webp', 'PIL._imagingcms', 'PIL._imagingtk',
+        'PIL.ImageTk', 'PIL.ImageQt', 'PIL.AvifImagePlugin', 'PIL.WebPImagePlugin',
+        'numpy.testing', 'numpy.f2py',
+    ],
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
+# Exclude heavy unused image codec DLLs/PYDs if still pulled in transitively
+_DROP_BINS = ('_avif', '_webp', '_imagingcms', '_imagingtk', 'tk86', 'tcl86')
+a.binaries = [b for b in a.binaries if not any(k in b[0].lower() for k in _DROP_BINS)]
 pyz = PYZ(a.pure)
 
 exe = EXE(

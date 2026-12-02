@@ -123,9 +123,11 @@ class GardenManager:
         self._mound_heights = None
         self._tufts_cache_key = None
         self._tufts = []
-        # Dynamic 1D spring ripple field along sill (1 sample per 4px)
+        # Dynamic 1D flattened grass trail + spring ripple along sill (1 sample per 3px)
         self._ripple_disp = np.zeros(1, dtype=np.float32)
         self._ripple_vel = np.zeros(1, dtype=np.float32)
+        self._crush_trail = np.zeros(1, dtype=np.float32)
+        self._crush_dir = np.zeros(1, dtype=np.float32)
         self._prev_cat_lx = None
 
     def ensure_garden(self, hwnd: int, now: int, christmas_mode: bool, is_window_fn) -> Garden:
@@ -327,12 +329,12 @@ class GardenManager:
             edge[:fade] = np.minimum(edge[:fade], xs[:fade] / fade)
             edge[-fade:] = np.minimum(edge[-fade:], (W - 1 - xs[-fade:]) / fade)
 
-        # Original natural height variation: subtle rolling moss + fine jagged blade teeth (NOT solid hills)
-        wave = 1.2 * np.sin(xs * (0.052 / dp)) + 0.9 * np.sin(xs * (0.017 / dp) + 1.3)
+        # Tall natural mossy sill strip + jagged teeth + taller dense fine blades (NOT solid hills)
+        wave = 1.6 * np.sin(xs * (0.048 / dp)) + 1.2 * np.sin(xs * (0.017 / dp) + 1.3)
         h_hash = ((xs.astype(np.uint32) * 2654435761) >> 16) % 5
-        base_h = (4.0 + 6.5 * lawn) * dp + wave * dp + (h_hash / 5.0 - 0.3) * 1.9 * dp
+        base_h = (5.5 + 9.0 * lawn) * dp + wave * dp + (h_hash / 5.0 - 0.3) * 2.2 * dp
 
-        tsp = max(1.6 * dp, (2.6 - 1.2 * lawn) * dp)
+        tsp = max(1.5 * dp, (2.4 - 1.1 * lawn) * dp)
         nt = int(W / tsp) + 2
         hgt = base_h.copy()
         for i in range(nt):
@@ -340,8 +342,8 @@ class GardenManager:
             if ((s >> 21) & 7) == 0:
                 continue
             c = i * tsp + (((s & 0xFF) / 255.0) - 0.5) * tsp * 0.6
-            th = (2.4 + 4.8 * lawn) * dp * (0.18 + 1.05 * (((s >> 8) & 0xFF) / 255.0))
-            hw = (0.55 + 0.38 * (((s >> 16) & 0xFF) / 255.0)) * dp
+            th = (3.4 + 6.8 * lawn) * dp * (0.22 + 1.05 * (((s >> 8) & 0xFF) / 255.0))
+            hw = (0.60 + 0.42 * (((s >> 16) & 0xFF) / 255.0)) * dp
             xa = max(0, int(math.floor(c - hw - 0.6)))
             xb = min(W - 1, int(math.ceil(c + hw + 0.6)))
             if xb >= xa:
@@ -382,28 +384,32 @@ class GardenManager:
         canvas[..., 2] = np.clip(r * a_f, 0, 255).astype(np.uint8)
         canvas[..., 3] = alpha
 
-        # Dense fine grass blades poking up (matching original DrawMoss step 3, now responsive to cat!)
+        # Taller dense fine grass blades that bend flat into a lasting trail when stepped on
         tufts = []
-        sp = max(3.8, (5.6 - 1.8 * lawn) * dp)
+        sp = max(2.8, (4.3 - 1.4 * lawn) * dp)
         nb = int(W / sp) + 2
         for i in range(nb):
             s = ((i * 3266489917 + 0x5A5A) ^ ((i * 3266489917) >> 15)) & 0xFFFFFFFF
-            if ((s >> 8) & 4) == 0:
+            if ((s >> 8) & 7) == 0:
                 continue
-            bx = i * sp + (((s & 0xFF) / 255.0) - 0.5) * sp * 0.55
+            bx = i * sp + (((s & 0xFF) / 255.0) - 0.5) * sp * 0.60
             if bx < 2 or bx >= W - 2:
                 continue
             ix = int(np.clip(bx, 0, W - 1))
             ed = float(edge[ix])
             if ed < 0.12:
                 continue
-            bh = (3.0 + 8.5 * lawn) * dp * (0.45 + 1.0 * (((s >> 16) & 0xFF) / 255.0))
-            lean = ((((s >> 24) & 0xFF) / 255.0) - 0.5) * (2.6 + 3.6 * lawn) * dp
+            # Rich tall delicate grass heights: shorter lush under-blades + taller outer tips
+            r_h = ((s >> 16) & 0xFF) / 255.0
+            bh = (8.0 + 21.0 * lawn) * dp * (0.42 + 0.92 * r_h)
+            lean = ((((s >> 24) & 0xFF) / 255.0) - 0.5) * (3.2 + 4.4 * lawn) * dp
             if snow and ((s >> 4) & 3) == 0:
                 col = (242, 247, 252)
+            elif ((s >> 12) & 3) == 0:
+                col = (104, 162, 74)
             else:
-                col = (128, 184, 88)
-            tufts.append((bx, float(top_ys[ix]) + 1.0, bh, lean, 1, col, ed, float(i)))
+                col = (132, 190, 92)
+            tufts.append((bx, float(top_ys[ix]) + 1.5 * dp, bh, lean, 1, col, ed, float(i)))
 
         self._mound_cache_key = key
         self._mound_base = canvas
@@ -411,32 +417,51 @@ class GardenManager:
         self._tufts = tufts
 
     def _update_grass_ripples(self, dt: float, W: int, dpi: int, cat_lx: float | None, cat_moving: bool):
-        """Simulate 1D elastic grass compression & trailing ripple when cat walks over it."""
+        """Simulate persistent crushed-grass trail under cat's footsteps that slowly springs back up."""
         dp = dpi / 96.0
-        n_bins = max(16, (W + 3) // 4)
+        n_bins = max(16, (W + 2) // 3)
         if len(self._ripple_disp) != n_bins:
             self._ripple_disp = np.zeros(n_bins, dtype=np.float32)
             self._ripple_vel = np.zeros(n_bins, dtype=np.float32)
+            self._crush_trail = np.zeros(n_bins, dtype=np.float32)
+            self._crush_dir = np.zeros(n_bins, dtype=np.float32)
             self._prev_cat_lx = cat_lx
 
-        # Inject footstep impulse when cat walks or shifts on the sill
-        if cat_lx is not None and 0 <= cat_lx <= W:
-            b_idx = int(cat_lx // 4)
-            step_delta = 0.0 if self._prev_cat_lx is None else abs(cat_lx - self._prev_cat_lx)
+        # Slowly recover crushed grass blades upward (~1.9s time constant)
+        recover = math.exp(-dt / 1.9)
+        self._crush_trail *= recover
+        self._crush_dir *= math.exp(-dt / 2.2)
+
+        # Stamp flattened trail & push direction where cat steps or walks
+        if cat_lx is not None and -20 * dp <= cat_lx <= W + 20 * dp:
+            b_idx = int(cat_lx // 3)
+            step_dx = 0.0 if self._prev_cat_lx is None else (cat_lx - self._prev_cat_lx)
+            step_delta = abs(step_dx)
             self._prev_cat_lx = cat_lx
-            if cat_moving or step_delta > 0.8:
-                # Trailing paw push + gentle downward bounce
-                rad = max(2, int(round(16 * dp / 4.0)))
-                i0, i1 = max(0, b_idx - rad), min(n_bins - 1, b_idx + rad)
-                for i in range(i0, i1 + 1):
-                    d = abs(i - b_idx) / max(1.0, rad)
-                    self._ripple_vel[i] += (1.0 - d * d) * 18.0 * dp * min(2.0, 0.7 + step_delta * 0.25)
+
+            rad_bins = max(3, int(round(22.0 * dp / 3.0)))
+            i0, i1 = max(0, b_idx - rad_bins), min(n_bins - 1, b_idx + rad_bins)
+            move_sign = 1.0 if step_dx > 0.2 else (-1.0 if step_dx < -0.2 else 0.0)
+            for i in range(i0, i1 + 1):
+                bx_center = i * 3.0 + 1.5
+                dist = bx_center - cat_lx
+                u = max(0.0, 1.0 - abs(dist) / (22.0 * dp))
+                if u <= 0.0:
+                    continue
+                stamp = min(1.0, (u ** 1.15) * (1.05 if cat_moving else 0.88))
+                if stamp > self._crush_trail[i]:
+                    self._crush_trail[i] = stamp
+                # Blades directly stepped on part outward & lean slightly forward/backward with paw stride
+                part_dir = (1.0 if dist >= 0 else -1.0) * 0.65 + move_sign * 0.55
+                self._crush_dir[i] = self._crush_dir[i] * 0.6 + part_dir * u * 0.55
+                if cat_moving or step_delta > 0.6:
+                    self._ripple_vel[i] += u * 16.0 * dp * min(2.0, 0.7 + step_delta * 0.22)
         else:
             self._prev_cat_lx = None
 
-        # Spring-damper + slight neighbor diffusion for smooth travelling ripple
-        k_spring = 46.0
-        c_damp = 8.5
+        # Subtle spring-damper ripple oscillation as grass releases
+        k_spring = 42.0
+        c_damp = 8.0
         acc = -k_spring * self._ripple_disp - c_damp * self._ripple_vel
         if n_bins > 2:
             lap = np.zeros_like(self._ripple_disp)
@@ -453,55 +478,63 @@ class GardenManager:
         buf[:] = self._mound_base
         dp = dpi / 96.0
 
-        # Apply gentle foot depression to the thin moss strip directly under paws
-        if cat_lx is not None and -20 * dp <= cat_lx <= W + 20 * dp:
-            rad_px = int(round(18 * dp))
-            x0 = max(0, int(cat_lx - rad_px))
-            x1 = min(W, int(cat_lx + rad_px))
-            if x1 > x0:
-                xs = np.arange(x0, x1, dtype=np.float32)
-                d = (xs - cat_lx) / max(1.0, rad_px)
-                press = np.round(np.maximum(0.0, 1.0 - d * d) ** 1.5 * (1.8 + 1.6 * lawn) * dp).astype(np.int32)
-                for idx, dx in enumerate(range(x0, x1)):
-                    sh = int(press[idx])
-                    if sh > 0 and sh < H - 1:
-                        buf[sh:, dx] = buf[:-sh, dx]
-                        buf[:sh, dx] = 0
+        # Apply foot depression to the taller moss base where the cat is standing/just walked
+        n_bins = len(self._crush_trail)
+        rad_px = max(1, int(round(20 * dp)))
+        xs_all = np.arange(W, dtype=np.int32)
+        bins_x = np.clip(xs_all // 3, 0, n_bins - 1)
+        crush_map = self._crush_trail[bins_x]
+        if cat_lx is not None and -24 * dp <= cat_lx <= W + 24 * dp:
+            d_paw = np.abs(xs_all - cat_lx) / max(1.0, float(rad_px))
+            paw_crush = np.maximum(0.0, 1.0 - d_paw * d_paw) ** 1.35
+            crush_map = np.maximum(crush_map, paw_crush)
+        press_arr = np.round(crush_map * (2.6 + 3.4 * lawn) * dp).astype(np.int32)
+        for dx in np.where(press_arr > 0)[0]:
+            sh = int(press_arr[dx])
+            if 0 < sh < H - 1:
+                buf[sh:, dx] = buf[:-sh, dx]
+                buf[:sh, dx] = 0
 
-        # Draw fine grass blades that bend flat / part under the cat's paws and spring back!
-        part_rad = 24.0 * dp
-        n_bins = len(self._ripple_disp)
+        # Draw taller fine grass blades with vivid bending/lying flat along crushed footsteps!
+        part_rad = 26.0 * dp
         for bx, by_base, bh, nat_lean, thick, (cr, cg, cb), ed, ph in self._tufts:
-            bin_i = min(n_bins - 1, max(0, int(bx // 4)))
+            bin_i = min(n_bins - 1, max(0, int(bx // 3)))
             rip = float(self._ripple_disp[bin_i])
+            trail_c = float(self._crush_trail[bin_i])
+            trail_d = float(self._crush_dir[bin_i])
 
-            breeze = 0.65 * dp * math.sin(self.sway_t * 2.1 + ph)
-            cat_push = 0.0
-            crush = 1.0
+            breeze = 0.85 * dp * math.sin(self.sway_t * 2.0 + ph) * (1.0 - 0.7 * trail_c)
+            inst_c = 0.0
+            inst_push = 0.0
             if cat_lx is not None:
                 dist = bx - cat_lx
                 ad = abs(dist)
                 if ad < part_rad:
                     u = 1.0 - ad / part_rad
-                    # Flatten height & bend strongly outward so blades look genuinely pressed down!
-                    crush = max(0.32, 1.0 - 0.68 * (u * u))
+                    inst_c = u * u
                     sign = 1.0 if dist >= 0 else -1.0
-                    cat_push = sign * (7.5 + 5.5 * lawn) * dp * (u * (1.15 - 0.3 * u))
+                    inst_push = sign * (10.0 + 9.0 * lawn) * dp * (u * (1.15 - 0.25 * u))
 
-            # Trailing ripple also causes blades behind cat to stay bent briefly as they spring up
-            rip_bend = rip * 0.65
-            eff_h = max(1.5, bh * crush - max(0.0, rip) * 0.45)
-            eff_lean = nat_lean + breeze + cat_push + (rip_bend if nat_lean >= 0 else -rip_bend)
+            flat = min(1.0, max(inst_c, trail_c))
+            # Tall grass pressed flat loses height cleanly while sweeping steeply sideways
+            crush = max(0.30, 1.0 - 0.66 * flat)
+            trail_push = trail_d * (14.0 + 13.0 * lawn) * dp * trail_c
+            total_push = inst_push if abs(inst_push) >= abs(trail_push) else trail_push
+
+            rip_bend = rip * 0.45
+            eff_h = max(1.8, bh * crush - max(0.0, rip) * 0.28)
+            eff_lean = nat_lean * (1.0 - 0.4 * flat) + breeze + total_push + (rip_bend if nat_lean >= 0 else -rip_bend)
             steps = max(4, int(round(eff_h * 1.35)))
             a255 = int(255 * ed)
 
             prev_px = None
+            bend_pow = 1.18 if flat > 0.35 else 1.65
             for j in range(steps):
                 t = j / max(1, steps - 1)
                 py = int(round(by_base - j * (eff_h / steps)))
                 if py < 1 or py >= H:
                     continue
-                px = int(round(bx + eff_lean * (t ** 1.7)))
+                px = int(round(bx + eff_lean * (t ** bend_pow)))
                 if px < 0 or px >= W:
                     continue
                 glow = 0.55 + 0.45 * t

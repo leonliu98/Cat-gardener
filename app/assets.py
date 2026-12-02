@@ -34,9 +34,13 @@ ACTION_DEFS = {
     "ledge":  {"frames": 6,  "frame_ms": 160, "anchor": 0, "loop": False},
     "leap":   {"frames": 3,  "frame_ms": 200, "anchor": 0, "loop": False},
     "hiss":   {"frames": 8,  "frame_ms": 95,  "anchor": 0, "loop": True},
+    "stretch":{"frames": 6,  "frame_ms": 145, "anchor": 0, "loop": False},
+    "groom":  {"frames": 6,  "frame_ms": 165, "anchor": 0, "loop": False},
+    "play":   {"frames": 6,  "frame_ms": 120, "anchor": 0, "loop": False},
+    "yawn":   {"frames": 5,  "frame_ms": 170, "anchor": 0, "loop": False},
 }
 
-HAT_SPEC = 200.0
+HAT_SPEC = 130.0  # matches compact 0.65x packed sprites in assets/cats
 PLANT_SPEC = 200.0
 NUM_SPECIES = 8
 
@@ -64,10 +68,25 @@ class Bitmap:
 
 
 def _resize_pil(im: Image.Image, scale: float) -> Image.Image:
+    """Premultiplied-alpha resampling to avoid bright/dark outline halos."""
     nw = max(1, int(round(im.width * scale)))
     nh = max(1, int(round(im.height * scale)))
     resamp = Image.Resampling.LANCZOS if scale < 0.8 else Image.Resampling.BILINEAR
-    return im.resize((nw, nh), resamp)
+    rgba = np.array(im.convert("RGBA"), dtype=np.float32)
+    a = rgba[..., 3:4] / 255.0
+    premult = np.empty_like(rgba, dtype=np.uint8)
+    premult[..., :3] = np.clip(rgba[..., :3] * a, 0, 255).astype(np.uint8)
+    premult[..., 3] = np.clip(rgba[..., 3], 0, 255).astype(np.uint8)
+    resized = Image.fromarray(premult, "RGBA").resize((nw, nh), resamp)
+    r_arr = np.array(resized, dtype=np.float32)
+    ra = r_arr[..., 3:4]
+    valid = ra[..., 0] > 2
+    out = np.zeros_like(r_arr, dtype=np.uint8)
+    rgb = np.zeros_like(r_arr[..., :3])
+    rgb[valid] = np.clip(r_arr[..., :3][valid] * 255.0 / ra[valid], 0, 255)
+    out[..., :3] = rgb.astype(np.uint8)
+    out[..., 3] = np.where(valid, r_arr[..., 3], 0).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
 
 
 def _make_wilted_rgba(rgba: np.ndarray) -> np.ndarray:
@@ -97,11 +116,13 @@ class CatSpriteSet:
         self.ledge_w = 0
         self._load()
 
-    def _load_raw_action(self, act: str) -> list[Image.Image]:
+    def _load_raw_action(self, act: str) -> tuple[list[Image.Image], float]:
         outfit = "xmas" if self.christmas_outfit else "normal"
         d = asset_path("cats", self.breed, outfit, act)
+        extra_mul = 1.0
         if not os.path.isdir(d):
             d = asset_path("base_cat", act)
+            extra_mul = 0.65
         imgs = []
         if os.path.isdir(d):
             for fn in sorted(os.listdir(d)):
@@ -109,35 +130,36 @@ class CatSpriteSet:
                     imgs.append(Image.open(os.path.join(d, fn)).convert("RGBA"))
         if not imgs:
             imgs.append(Image.new("RGBA", (16, 16), (0, 0, 0, 0)))
-        return imgs
+        return imgs, extra_mul
 
     def _load(self):
-        raw_map: dict[str, list[Image.Image]] = {}
+        raw_map: dict[str, tuple[list[Image.Image], float]] = {}
         for act in ACTION_DEFS:
             if act == "land":
                 continue
             raw_map[act] = self._load_raw_action(act)
 
         # land reuses drop[1], climb[0], idle[0]
-        drop_r = raw_map["drop"]
-        climb_r = raw_map["climb"]
-        idle_r = raw_map["idle"]
-        raw_map["land"] = [
+        drop_r, drop_m = raw_map["drop"]
+        climb_r, _ = raw_map["climb"]
+        idle_r, _ = raw_map["idle"]
+        raw_map["land"] = ([
             drop_r[min(1, len(drop_r) - 1)],
             climb_r[0],
             idle_r[0],
-        ]
+        ], drop_m)
 
-        for act, imgs in raw_map.items():
+        for act, (imgs, extra_mul) in raw_map.items():
             need = ACTION_DEFS[act]["frames"]
             bmps = []
+            s = self.scale * extra_mul
             for i in range(need):
                 im = imgs[min(i, len(imgs) - 1)]
-                sim = _resize_pil(im, self.scale)
+                sim = _resize_pil(im, s)
                 bmps.append(Bitmap(np.array(sim)))
             self.actions[act] = bmps
 
-        for act in ("crawl", "wall", "leap", "ledge", "hiss"):
+        for act in ("crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play", "yawn"):
             self.flipped[act] = [b.flip_h() for b in self.actions[act]]
 
         self.ledge_w = max((b.w for b in self.actions["ledge"]), default=0)
