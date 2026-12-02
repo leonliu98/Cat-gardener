@@ -289,7 +289,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     }
 
     fun advancePond(
-        rawDt: Float,
+        dt: Float,
         W: Int,
         H: Int,
         density: Float,
@@ -299,17 +299,17 @@ class GardenSimulation(private val rng: Random = Random.Default) {
         catLx: Float?,
         catMoving: Boolean
     ) {
-        val dt = rawDt.coerceIn(0.001f, 0.045f)
+        val stepDt = dt.coerceIn(0.001f, 0.045f)
         val bottomInset = max(2f, 2f * density)
         val pondH = max(18f * density, (24f + 10f * lawn) * density)
         val waterTop = H - bottomInset - pondH
         val effBand = max(320f * density, bandWidthPx)
 
-        pondWakeStrength *= exp(-dt * 2.2f)
+        pondWakeStrength *= exp(-stepDt * 2.2f)
 
         for (f in fishes) {
             if (f.caught > 0f) {
-                f.caught = max(0f, f.caught - dt)
+                f.caught = max(0f, f.caught - stepDt)
                 if (f.caught <= 0f) {
                     f.u = if (rng.nextBoolean()) 0.07f else 0.93f
                     f.dir = if (f.u < 0.5f) 1 else -1
@@ -321,11 +321,11 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 continue
             }
             if (f.scared > 0f) {
-                f.scared = max(0f, f.scared - dt)
+                f.scared = max(0f, f.scared - stepDt)
                 f.pauseT = 0f
             } else if (f.pauseT > 0f) {
-                f.pauseT = max(0f, f.pauseT - dt)
-            } else if (rng.nextFloat() < dt * 0.42f) {
+                f.pauseT = max(0f, f.pauseT - stepDt)
+            } else if (rng.nextFloat() < stepDt * 0.42f) {
                 if (rng.nextFloat() < 0.35f) f.pauseT = 0.65f + rng.nextFloat() * 0.80f
                 if (rng.nextFloat() < 0.45f) f.targetDepth = 0.22f + rng.nextFloat() * 0.58f
             }
@@ -335,13 +335,13 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             val spdMul = if (f.scared > 0f) 1.65f else 1.0f
             val glide = if (f.scared > 0f) 1f else (0.48f + 0.52f * max(0f, sin(f.phase + swayTime * 2.3f)))
             val targetUVx = if (f.pauseT > 0f) 0f else ((f.dir * baseDpS * density * spdMul * glide) / effBand)
-            val ease = min(1f, dt * if (f.scared > 0f) 6.5f else 3.8f)
+            val ease = min(1f, stepDt * if (f.scared > 0f) 6.5f else 3.8f)
             f.vx += (targetUVx - f.vx) * ease
 
             val turnRate = if (f.scared > 0f) 6.5f else 3.2f
-            f.face = (f.face + (f.dir.toFloat() - f.face) * min(1f, dt * turnRate)).coerceIn(-1f, 1f)
-            f.u += f.vx * dt
-            f.depth = (f.depth + (f.targetDepth - f.depth) * min(1f, dt * 1.3f) + sin(f.phase + swayTime * 1.7f) * 0.020f * dt).coerceIn(0.20f, 0.84f)
+            f.face = (f.face + (f.dir.toFloat() - f.face) * min(1f, stepDt * turnRate)).coerceIn(-1f, 1f)
+            f.u += f.vx * stepDt
+            f.depth = (f.depth + (f.targetDepth - f.depth) * min(1f, stepDt * 1.3f) + sin(f.phase + swayTime * 1.7f) * 0.020f * stepDt).coerceIn(0.20f, 0.84f)
 
             if (f.u <= 0.09f && f.dir < 0) {
                 f.dir = 1
@@ -360,7 +360,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 f.dir = -1
             }
             val pxVxDp = abs(f.vx) * effBand / max(0.5f, density)
-            f.tailPhase += dt * (4.0f + pxVxDp * 0.16f + if (f.scared > 0f) 4.5f else 0f)
+            f.tailPhase += stepDt * (4.0f + pxVxDp * 0.16f + if (f.scared > 0f) 4.5f else 0f)
         }
 
         if (catLx != null && catLx > 0f && catLx < W) {
@@ -371,7 +371,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             if (job == 12 && (catFrame == 1 || catFrame == 3)) {
                 pondWakeX = catLx
                 pondWakeStrength = 1f
-                if (rng.nextFloat() < dt * 14f) {
+                if (rng.nextFloat() < stepDt * 14f) {
                     val rx = (catLx + (rng.nextFloat() - 0.5f) * 26f * density).coerceIn(6f, max(7f, W - 6f))
                     val ry = waterTop + (3f + rng.nextFloat() * 7f) * density
                     ripples.add(PondRipple(rx, ry, 2.5f * density, (16f + rng.nextFloat() * 10f) * density, 0.85f, 0.85f))
@@ -380,7 +380,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             } else if (job == 10 && catFrame == 1) {
                 pondWakeX = catLx
                 pondWakeStrength = 1f
-                if (rng.nextFloat() < dt * 10f) {
+                if (rng.nextFloat() < stepDt * 10f) {
                     val rx = (catLx + (rng.nextFloat() - 0.5f) * 24f * density).coerceIn(6f, max(7f, W - 6f))
                     val ry = waterTop + (3f + rng.nextFloat() * 6f) * density
                     ripples.add(PondRipple(rx, ry, 2f * density, (14f + rng.nextFloat() * 8f) * density, 0.78f, 0.78f))
@@ -389,7 +389,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             } else if (catMoving || stepD > 0.4f * density) {
                 pondWakeX = catLx
                 pondWakeStrength = max(pondWakeStrength, (0.35f + stepD / max(1f, 8f * density)).coerceIn(0f, 1f))
-                pondStepAcc += max(stepD, if (catMoving) 18f * density * dt else 0f)
+                pondStepAcc += max(stepD, if (catMoving) 18f * density * stepDt else 0f)
                 if (pondStepAcc >= 13f * density) {
                     pondStepAcc = 0f
                     val rx = (catLx + (rng.nextFloat() - 0.5f) * 10f * density).coerceIn(6f, max(7f, W - 6f))
@@ -411,7 +411,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             pondSplashX = -1f
         }
 
-        if (fishes.isNotEmpty() && rng.nextFloat() < dt * 1.8f) {
+        if (fishes.isNotEmpty() && rng.nextFloat() < stepDt * 1.8f) {
             val rf = fishes[rng.nextInt(fishes.size)]
             if (rf.caught <= 0f) {
                 val fx = leftPadPx + rf.u * bandWidthPx
@@ -423,7 +423,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
         val rIter = ripples.iterator()
         while (rIter.hasNext()) {
             val rp = rIter.next()
-            rp.life -= dt
+            rp.life -= stepDt
             if (rp.life <= 0f) {
                 rIter.remove()
             } else {
