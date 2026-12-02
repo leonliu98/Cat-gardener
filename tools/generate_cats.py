@@ -222,7 +222,20 @@ def _blend_rgb(arr, mask, target_rgb, shade_factor=None):
 def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_name: str) -> Image.Image:
     arr = np.array(im.convert("RGBA"), dtype=np.float32)
     h, w, _ = arr.shape
+    orig_arr = arr.copy() if action_name == "fertilize" else None
     seg = segment_sprite(arr)
+
+    if action_name == "fertilize":
+        # Keep the kraft paper fertilizer pouch + leaf sprout badge untouched by breed/xmas recolor
+        yy_p, xx_p = np.mgrid[0:h, 0:w]
+        r_o, g_o, b_o, a_o = orig_arr[..., 0], orig_arr[..., 1], orig_arr[..., 2], orig_arr[..., 3]
+        is_kraft = (a_o > 25) & (r_o > 165) & (g_o > 110) & (g_o < 185) & (b_o < 130) & (yy_p > int(h * 0.45)) & (xx_p > int(w * 0.64))
+        is_badge = (a_o > 25) & (g_o > r_o + 14) & (yy_p > int(h * 0.48)) & (xx_p > int(w * 0.68))
+        pouch_mask = _dilate(is_kraft | is_badge, 3) & (a_o > 10)
+        for k in ("fur", "linework", "straw", "sweater", "inner_ear", "sclera", "pupil"):
+            seg[k] = seg[k] & (~pouch_mask)
+    else:
+        pouch_mask = None
 
     fur = seg["fur"]
     linework = seg["linework"]
@@ -417,7 +430,7 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
                 draw.ellipse([hx_r - lr * 2, hy_m - lr, hx_r, hy_m + lr], fill=(64, 138, 68, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - lr, hy_m - lr - 3, hx_r + lr + 2, hy_m + 3], fill=(82, 162, 82, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - 3, hy_m - 3, hx_r + 4, hy_m + 4], fill=(235, 64, 64, 255), outline=(62, 38, 27, 255), width=1)
-        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn", "loaf", "knead", "birdwatch"):
+        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn", "loaf", "knead", "birdwatch", "fertilize"):
             sy, sx = np.where(sweater)
             if len(sy) > 0:
                 dists = (sx - fcx) ** 2 + (sy - fcy) ** 2
@@ -432,10 +445,19 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
                 draw.ellipse([bx - r_bell // 2, by - r_bell // 2, bx, by],
                              fill=(255, 238, 155, 255))
 
+    if pouch_mask is not None and np.any(pouch_mask):
+        out_arr = np.array(out, dtype=np.uint8)
+        out_arr[pouch_mask] = np.clip(orig_arr[pouch_mask], 0, 255).astype(np.uint8)
+        out = Image.fromarray(out_arr, mode="RGBA")
     return out
 
 
 PACK_SCALE = 0.65  # 65% of base canvas (~260px max) -> still >1.5x–2.5x supersampled at default/4K scales
+
+
+def action_pack_scale(action_name: str) -> float:
+    # Normalize original oversized tend sprite (~296px) down to idle/water scale (~248px)
+    return PACK_SCALE * 0.84 if action_name == "tend" else PACK_SCALE
 
 
 def clean_base_sprite(im: Image.Image, action_name: str, frame_name: str = "") -> Image.Image:
@@ -621,7 +643,7 @@ def generate_all(base_dir: str, out_dir: str):
                         out_im = clean_im
                     else:
                         out_im = apply_breed_and_outfit(clean_im, breed, xmas, act)
-                    pack_cat_sprite(out_im, PACK_SCALE).save(os.path.join(dst_act, fn), optimize=True)
+                    pack_cat_sprite(out_im, action_pack_scale(act)).save(os.path.join(dst_act, fn), optimize=True)
                     total += 1
     print(f"Generated {total} compact defringed cat sprite frames across {len(BREEDS)} breeds x 2 outfits!")
 

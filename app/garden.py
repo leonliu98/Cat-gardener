@@ -45,6 +45,7 @@ class PlantInst:
     grow: float = 0.0
     pop: float = 0.0
     wet: float = 0.0
+    fert: float = 0.0
     harvested_at: int = 0
 
 
@@ -68,7 +69,7 @@ class WaterBit:
     life: float
     max_life: float
     ty: float
-    kind: int  # 0 droplet, 1 splash
+    kind: int  # 0 water droplet, 1 water splash, 2 fertilizer granule, 3 nutrient sparkle
 
 
 @dataclass
@@ -134,6 +135,8 @@ class GardenManager:
         self.bits: list[WaterBit] = []
         self.bit_acc = 0.0
         self.splash_plant = -1
+        self.fert_acc = 0.0
+        self.fert_burst_plant = -1
         self.harvest_drops: list[HarvestDrop] = []
         self.harvest_acc = 0.0
         self.harvest_burst_plant = -1
@@ -227,8 +230,11 @@ class GardenManager:
         for p in g.plants:
             if not soak and p.water > 0.0:
                 p.water = max(0.0, p.water - dt / water_life)
+            if p.fert > 0.0:
+                p.fert = max(0.0, p.fert - dt)
             if p.water > 0.30 and p.stage < 2:
-                p.grow += dt / grow_time
+                rate_mul = 3.0 if p.fert > 0.0 else 1.0
+                p.grow += (dt * rate_mul) / grow_time
                 if p.grow >= 1.0:
                     p.grow = 0.0
                     p.stage += 1
@@ -248,12 +254,31 @@ class GardenManager:
         return best
 
     def ripe_fruit_plant(self, g: Garden, now: int) -> int:
-        """Return index of a mature wheat or fruit tree ready for cat harvest."""
-        cands = [
-            i for i, p in enumerate(g.plants)
-            if p.stage == 2 and p.sp in FRUIT_SPECIES and p.water >= 0.15 and (now - p.harvested_at) > 18000
-        ]
+        """Return index of a mature wheat or fruit tree ready for cat harvest (faster when fertilized)."""
+        cands = []
+        for i, p in enumerate(g.plants):
+            cd = 9000 if p.fert > 0.0 else 18000
+            if p.stage == 2 and p.sp in FRUIT_SPECIES and p.water >= 0.15 and (now - p.harvested_at) > cd:
+                cands.append(i)
         return random.choice(cands) if cands else -1
+
+    def fertilizable_plant(self, g: Garden) -> int:
+        """Return index of an unfertilized hydrated plant (prefers growing sprouts or fruit trees)."""
+        cands = [i for i, p in enumerate(g.plants) if p.fert <= 1.0 and p.water >= 0.25 and (p.stage < 2 or p.sp in FRUIT_SPECIES)]
+        if not cands:
+            cands = [i for i, p in enumerate(g.plants) if p.fert <= 1.0 and p.water >= 0.25]
+        return random.choice(cands) if cands else -1
+
+    def spawn_fert_sparkles(self, x: float, y: float, n: int):
+        for _ in range(n):
+            life = 0.55 + random.uniform(0.0, 0.35)
+            self.bits.append(WaterBit(
+                x=x + random.uniform(-10.0, 10.0),
+                y=y - random.uniform(0.0, 14.0),
+                vx=random.uniform(-14.0, 14.0),
+                vy=-(18.0 + random.uniform(0.0, 26.0)),
+                life=life, max_life=life, ty=y, kind=3,
+            ))
 
     def spawn_harvest(self, g: Garden | None, idx: int, H: int, bottom_inset: int, dp: float, n: int = 4):
         if not g or idx < 0 or idx >= len(g.plants):
@@ -318,6 +343,26 @@ class GardenManager:
                         x=sx + random.uniform(-1.8, 1.8), y=by,
                         vx=vx, vy=90.0, life=3.0, max_life=3.0, ty=soil_y, kind=0,
                     ))
+        elif job == 8 and job_plant >= 0 and 1 <= cat_frame <= 4:
+            self.fert_acc += dt
+            soil_y = H - bottom_inset + 1
+            px = (self.left_pad + g.plants[job_plant].u * self.band_w) if (g and job_plant < len(g.plants)) else -1.0
+            sx = (cat_x - self.g_x0) + spout_dx
+            if px < 0:
+                px = sx
+            while self.fert_acc >= 0.028:
+                self.fert_acc -= 0.028
+                by = max(2.0, float(H - spout_up)) + random.uniform(-2, 2)
+                fall = soil_y - by
+                if fall > 4.0:
+                    tf = (-70.0 + math.sqrt(4900.0 + 1400.0 * fall)) / 700.0
+                    vx = ((px - sx) / tf if tf > 0.01 else 0.0) + random.uniform(-10.0, 10.0)
+                    self.bits.append(WaterBit(
+                        x=sx + random.uniform(-2.5, 2.5), y=by,
+                        vx=vx, vy=70.0, life=3.0, max_life=3.0, ty=soil_y, kind=2,
+                    ))
+        else:
+            self.fert_acc = 0.0
 
         if self.splash_plant >= 0:
             if g and self.splash_plant < len(g.plants):
@@ -328,6 +373,23 @@ class GardenManager:
                 self.spawn_splash(self.left_pad + p.u * self.band_w, top_y, 7)
             self.splash_plant = -1
 
+        if self.fert_burst_plant >= 0:
+            if g and self.fert_burst_plant < len(g.plants):
+                p = g.plants[self.fert_burst_plant]
+                idx = p.sp * 3 + p.stage
+                ph = self.assets.scaled_plants[idx][0].shape[0] if idx < len(self.assets.scaled_plants) else 8
+                mid_y = (H - bottom_inset) - ph * 0.45
+                self.spawn_fert_sparkles(self.left_pad + p.u * self.band_w, mid_y, 9)
+            self.fert_burst_plant = -1
+
+        # Ambient floating sparkles above actively fertilized crops
+        if g:
+            for p in g.plants:
+                if p.fert > 0.0 and random.random() < dt * 3.2:
+                    idx = p.sp * 3 + p.stage
+                    ph = self.assets.scaled_plants[idx][0].shape[0] if idx < len(self.assets.scaled_plants) else 8
+                    self.spawn_fert_sparkles(self.left_pad + p.u * self.band_w, (H - bottom_inset) - ph * 0.55, 1)
+
         alive = []
         for b in self.bits:
             if b.kind == 0:
@@ -336,6 +398,21 @@ class GardenManager:
                 b.y += b.vy * dt
                 if b.y >= b.ty:
                     self.spawn_splash(b.x, b.ty, 4)
+                    continue
+            elif b.kind == 2:
+                b.vy += 700.0 * dt
+                b.x += b.vx * dt
+                b.y += b.vy * dt
+                if b.y >= b.ty:
+                    self.spawn_fert_sparkles(b.x, b.ty - 2.0, 2)
+                    continue
+            elif b.kind == 3:
+                b.vx *= max(0.0, 1.0 - 1.5 * dt)
+                b.vy -= 14.0 * dt
+                b.x += b.vx * dt
+                b.y += b.vy * dt
+                b.life -= dt
+                if b.life <= 0:
                     continue
             else:
                 b.vy += 420.0 * dt
@@ -358,7 +435,8 @@ class GardenManager:
             self.harvest_acc = 0.0
 
         if self.harvest_burst_plant >= 0:
-            self.spawn_harvest(g, self.harvest_burst_plant, H, bottom_inset, dp, n=6)
+            bonus_n = 8 if (g and self.harvest_burst_plant < len(g.plants) and g.plants[self.harvest_burst_plant].fert > 0.0) else 6
+            self.spawn_harvest(g, self.harvest_burst_plant, H, bottom_inset, dp, n=bonus_n)
             self.harvest_burst_plant = -1
 
         alive = []
@@ -737,7 +815,8 @@ class GardenManager:
             dy = bottom - bm.shape[0] + int(p.y_jit)
             phase = p.u * 5.4 + p.sp * 2.3
             shaking = 1.0 if (job == 6 and job_plant == pi) else 0.0
-            self._blit_plant_sway(buf, bm, dx, dy, phase, p.wet * 0.55, dp, shake=shaking)
+            shine = max(p.wet * 0.55, (0.14 + 0.08 * math.sin(self.sway_t * 4.0 + phase)) if p.fert > 0.0 else 0.0)
+            self._blit_plant_sway(buf, bm, dx, dy, phase, shine, dp, shake=shaking)
 
         # 3) Falling snow particles
         self.update_snow(dt, W, H, dpi, snow_enabled)
@@ -854,22 +933,35 @@ class GardenManager:
 
     def _draw_bits(self, buf: np.ndarray, W: int, H: int):
         for b in self.bits:
-            a = 255 if b.kind == 0 else int(235.0 * b.life / (b.max_life if b.max_life > 0 else 1.0))
+            a = 255 if b.kind in (0, 2) else int(235.0 * b.life / (b.max_life if b.max_life > 0 else 1.0))
             if a <= 0:
                 continue
             cx, cy = int(round(b.x)), int(round(b.y))
-            rh, rv = (2, 4) if b.kind == 0 else (1, 1)
+            if b.kind == 2:
+                # Warm organic amber/kraft fertilizer granules with crisp dark outline pixel
+                rh, rv = 1, 2
+                c_hi, c_lo = (232, 184, 78), (156, 104, 46)
+            elif b.kind == 3:
+                # Twinkling golden-mint nutrient star on fertilized plants
+                rh, rv = 2, 2
+                c_hi, c_lo = (255, 248, 178), (168, 236, 118)
+            else:
+                rh, rv = (2, 4) if b.kind == 0 else (1, 1)
+                c_hi, c_lo = (236, 250, 255), (122, 196, 236)
+
             for oy in range(-rv, rv + 1):
                 ty = cy + oy
                 if ty < 0 or ty >= H:
                     continue
                 for ox in range(-rh, rh + 1):
+                    if b.kind == 3 and abs(ox) + abs(oy) > 2:
+                        continue  # plus-shaped tiny sparkle star!
                     tx = cx + ox
                     if tx < 0 or tx >= W:
                         continue
-                    r, g, bl = 122, 196, 236
-                    if ox * ox + oy * oy * 2 <= 3 or (b.kind == 0 and ox * ox * 2 + oy * oy <= 2):
-                        r, g, bl = 236, 250, 255
+                    r, g, bl = c_lo
+                    if (b.kind in (0, 1) and (ox * ox + oy * oy * 2 <= 3 or (b.kind == 0 and ox * ox * 2 + oy * oy <= 2))) or (b.kind in (2, 3) and abs(ox) + abs(oy) <= 1):
+                        r, g, bl = c_hi
                     buf[ty, tx, 0] = int(bl * a / 255)
                     buf[ty, tx, 1] = int(g * a / 255)
                     buf[ty, tx, 2] = int(r * a / 255)

@@ -802,7 +802,7 @@ class WindowGardenerEngine:
 
     def _current_bitmap(self) -> Bitmap:
         flip = False
-        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest") and self.dir < 0:
+        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest", "fertilize") and self.dir < 0:
             flip = True
         elif self.state in ("wall", "leap", "ledge") and self.climb_mirror:
             flip = True
@@ -920,6 +920,19 @@ class WindowGardenerEngine:
         b = bmps[0]
         return int(round((0.89 - 0.5) * b.w)), int(round(0.28 * b.h))
 
+    def _fert_stand_dx(self) -> int:
+        bmps = self.sprites.actions.get("fertilize", [])
+        if not bmps:
+            return int(round(20 * self.dpi / 96.0))
+        return int(round(0.32 * bmps[0].w))
+
+    def _fert_spout(self) -> tuple[int, int]:
+        bmps = self.sprites.actions.get("fertilize", [])
+        if not bmps:
+            return 0, 0
+        b = bmps[0]
+        return (1 if self.dir >= 0 else -1) * int(round(0.32 * b.w)), int(round(0.25 * b.h))
+
     def _update_garden(self, dt: float):
         if not self.hwnd_garden:
             return
@@ -985,7 +998,7 @@ class WindowGardenerEngine:
             self._hide_garden()
             return
 
-        sdx, sup = self._water_spout()
+        sdx, sup = self._fert_spout() if self.job == 8 else self._water_spout()
         cat_on_sill = (self.target == gw) and not self.dragging and not self.drop_falling and not self.climb_up and not self.ledge_up
         cat_moving = cat_on_sill and (self.state == "crawl" or self.swap_active)
         bgra_bytes = self.garden_mgr.render_strip(
@@ -1377,10 +1390,10 @@ class WindowGardenerEngine:
                 self.enter_state("idle")
                 self.target_hold_until = now + 1200
 
-        if self.pour_front and self.job not in (1, 2, 5, 6):
+        if self.pour_front and self.job not in (1, 2, 5, 6, 7, 8):
             self._set_pour_front(False)
 
-        if self.state in ("tend", "water", "crawl", "harvest"):
+        if self.state in ("tend", "water", "crawl", "harvest", "fertilize"):
             self.busy += dt
         elif self.busy > 0:
             self.busy = max(0.0, self.busy - dt * 0.08)
@@ -1405,21 +1418,29 @@ class WindowGardenerEngine:
                         self._set_pour_front(True)
                     else:
                         fr = self.garden_mgr.ripe_fruit_plant(ga, now)
-                        if fr >= 0 and random.randint(0, 99) < 38:
+                        fe = self.garden_mgr.fertilizable_plant(ga)
+                        if fr >= 0 and random.randint(0, 99) < 34:
                             self.job = 5
                             self.job_plant = fr
+                            self.job_win = jw
+                            self._set_pour_front(True)
+                        elif fe >= 0 and random.randint(0, 99) < 36:
+                            self.job = 7
+                            self.job_plant = fe
                             self.job_win = jw
                             self._set_pour_front(True)
                         elif random.randint(0, 99) < 16:
                             self.job = 3
                             self.job_plant = random.randint(0, len(ga.plants) - 1)
                             self.job_win = jw
-                if self.job in (1, 3, 5) and 0 <= self.job_plant < len(ga.plants):
+                if self.job in (1, 3, 5, 7) and 0 <= self.job_plant < len(ga.plants):
                     px = self.garden_mgr.plant_world_x(ga, self.job_plant, self.x)
                     if self.job == 1:
                         goal = px - self._water_stand_dx()
                     elif self.job == 5:
                         goal = px - 25.0 * dp
+                    elif self.job == 7:
+                        goal = px - self._fert_stand_dx()
                     else:
                         goal = px + 13.0 * dp
                     goal = max(float(self.edge_x0), min(float(self.edge_x1), goal))
@@ -1438,11 +1459,16 @@ class WindowGardenerEngine:
                             self.enter_state("harvest")
                             self.job_end = now + 880
                             self.job = 6
+                        elif self.job == 7:
+                            self.dir = 1 if px >= self.x else -1
+                            self.enter_state("fertilize")
+                            self.job_end = now + 1260
+                            self.job = 8
                         else:
                             self.enter_state("tend")
                             self.job_end = now + 720
                             self.job = 4
-                elif self.job in (2, 4, 6) and now >= self.job_end:
+                elif self.job in (2, 4, 6, 8) and now >= self.job_end:
                     if self.job == 2 and 0 <= self.job_plant < len(ga.plants):
                         ga.plants[self.job_plant].water = 1.0
                         ga.plants[self.job_plant].pop = 1.0
@@ -1456,6 +1482,12 @@ class WindowGardenerEngine:
                         hp.stage = 1
                         hp.grow = 0.0
                         self.garden_mgr.harvest_burst_plant = self.job_plant
+                    elif self.job == 8 and 0 <= self.job_plant < len(ga.plants):
+                        fp = ga.plants[self.job_plant]
+                        fp.fert = 45.0
+                        fp.pop = 1.0
+                        fp.wet = max(fp.wet, 0.70)
+                        self.garden_mgr.fert_burst_plant = self.job_plant
                     was_harvest = (self.job == 6)
                     self.job = 0
                     self.job_plant = -1

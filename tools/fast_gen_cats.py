@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(__file__))
-from generate_cats import BREEDS, PACK_SCALE, apply_breed_and_outfit, clean_base_sprite, pack_cat_sprite
+from generate_cats import BREEDS, action_pack_scale, apply_breed_and_outfit, clean_base_sprite, pack_cat_sprite
 import generate_cats as gc
 
 
@@ -22,6 +22,7 @@ def _process_one_frame(task):
         return s
 
     gc.segment_sprite = _return_cached
+    sc = action_pack_scale(act)
     count = 0
     try:
         for breed in BREEDS:
@@ -33,7 +34,7 @@ def _process_one_frame(task):
                     out_im = im
                 else:
                     out_im = apply_breed_and_outfit(im, breed, xmas, act)
-                pack_cat_sprite(out_im, PACK_SCALE).save(dst_path, optimize=True)
+                pack_cat_sprite(out_im, sc).save(dst_path, optimize=True)
                 count += 1
     finally:
         gc.segment_sprite = orig_seg
