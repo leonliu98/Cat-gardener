@@ -16,6 +16,7 @@ tools/_preview/
 *.log
 *.tmp
 *.bak
+*.wav
 
 # Android / Gradle build outputs
 android/.gradle/

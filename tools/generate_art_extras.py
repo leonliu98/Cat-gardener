@@ -26,6 +26,8 @@ from draw_cat_anims import (
     draw_roll_cat_base,
     draw_harvest_cat_base,
     draw_fertilize_cat_base,
+    draw_splash_cat_base,
+    draw_fish_cat_base,
 )
 
 OUTLINE = (74, 46, 30, 255)   # #4A2E1E matching original sprites
@@ -596,6 +598,8 @@ def main():
         "roll": (6, draw_roll_cat_base),
         "harvest": (6, draw_harvest_cat_base),
         "fertilize": (6, draw_fertilize_cat_base),
+        "splash": (6, draw_splash_cat_base),
+        "fish": (6, draw_fish_cat_base),
     }
     for act_name, (n_frames, fn_draw) in extra_anims.items():
         act_base = os.path.join(proj, "assets", "base_cat", act_name)

@@ -98,6 +98,7 @@ class AppConfig:
     christmas_outfit: bool = True
     christmas_tree: bool = True
     snow_enabled: bool = True
+    pond_mode: bool = False
     autostart: bool = False
     fps: int = 60
 
@@ -129,6 +130,7 @@ class AppConfig:
             self.christmas_outfit = cp.getint("pet", "christmas_outfit", fallback=1) != 0
             self.christmas_tree = cp.getint("pet", "christmas_tree", fallback=1) != 0
             self.snow_enabled = cp.getint("pet", "snow_enabled", fallback=1) != 0
+            self.pond_mode = cp.getint("pet", "pond_mode", fallback=0) != 0
 
         if cp.has_section("display"):
             fps_val = cp.getint("display", "fps", fallback=60)
@@ -150,6 +152,7 @@ class AppConfig:
             "christmas_outfit": "1" if self.christmas_outfit else "0",
             "christmas_tree": "1" if self.christmas_tree else "0",
             "snow_enabled": "1" if self.snow_enabled else "0",
+            "pond_mode": "1" if self.pond_mode else "0",
         }
         cp["display"] = {
             "fps": str(self.fps),

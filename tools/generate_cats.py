@@ -222,7 +222,7 @@ def _blend_rgb(arr, mask, target_rgb, shade_factor=None):
 def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_name: str) -> Image.Image:
     arr = np.array(im.convert("RGBA"), dtype=np.float32)
     h, w, _ = arr.shape
-    orig_arr = arr.copy() if action_name == "fertilize" else None
+    orig_arr = arr.copy() if action_name in ("fertilize", "fish") else None
     seg = segment_sprite(arr)
 
     if action_name == "fertilize":
@@ -234,6 +234,15 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
         pouch_mask = _dilate(is_kraft | is_badge, 3) & (a_o > 10)
         for k in ("fur", "linework", "straw", "sweater", "inner_ear", "sclera", "pupil"):
             seg[k] = seg[k] & (~pouch_mask)
+    elif action_name == "fish":
+        # Keep the bright coral-gold koi fish prop untouched by breed/xmas recolor
+        yy_p, xx_p = np.mgrid[0:h, 0:w]
+        r_o, g_o, b_o, a_o = orig_arr[..., 0], orig_arr[..., 1], orig_arr[..., 2], orig_arr[..., 3]
+        is_fish = (a_o > 25) & (r_o > 195) & (g_o > 85) & (g_o < 215) & (b_o < 105) & (yy_p > int(h * 0.44)) & (xx_p > int(w * 0.63))
+        pouch_mask = _dilate(is_fish, 4) & (a_o > 10) if np.any(is_fish) else None
+        if pouch_mask is not None:
+            for k in ("fur", "linework", "straw", "sweater", "inner_ear", "sclera", "pupil"):
+                seg[k] = seg[k] & (~pouch_mask)
     else:
         pouch_mask = None
 
@@ -430,7 +439,7 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
                 draw.ellipse([hx_r - lr * 2, hy_m - lr, hx_r, hy_m + lr], fill=(64, 138, 68, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - lr, hy_m - lr - 3, hx_r + lr + 2, hy_m + 3], fill=(82, 162, 82, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - 3, hy_m - 3, hx_r + 4, hy_m + 4], fill=(235, 64, 64, 255), outline=(62, 38, 27, 255), width=1)
-        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn", "loaf", "knead", "birdwatch", "fertilize"):
+        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn", "loaf", "knead", "birdwatch", "fertilize", "splash", "fish"):
             sy, sx = np.where(sweater)
             if len(sy) > 0:
                 dists = (sx - fcx) ** 2 + (sy - fcy) ** 2

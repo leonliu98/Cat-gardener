@@ -26,7 +26,7 @@ import androidx.core.content.ContextCompat
 import com.catgardener.app.model.AppConfig
 import com.catgardener.app.model.CatBreed
 import com.catgardener.app.model.ConfigStore
-import com.catgardener.app.model.DockMode
+import com.catgardener.app.model.ScreenEdge
 import com.catgardener.app.overlay.CatOverlayService
 import com.catgardener.app.ui.GardenSandboxView
 import kotlin.math.roundToInt
@@ -37,9 +37,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sandbox: GardenSandboxView
     private lateinit var overlayBtn: TextView
     private lateinit var statusSub: TextView
+    private lateinit var gardenModeBtn: TextView
+    private lateinit var pondModeBtn: TextView
+    private lateinit var allEdgesBtn: TextView
     private val breedButtons = HashMap<CatBreed, TextView>()
     private val fpsButtons = HashMap<Int, TextView>()
-    private val dockButtons = HashMap<DockMode, TextView>()
+    private val edgeButtons = HashMap<ScreenEdge, TextView>()
     private var pendingAutoStartOverlay = false
 
     private val overlayPermLauncher = registerForActivityResult(
@@ -113,8 +116,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(14))
         }
         heroCard.addView(TextView(this).apply {
-            text = "小猫园丁 · Android 桌面小猫"
-            textSize = 19f
+            text = "小猫园丁 · 桌面花田与池塘抓鱼"
+            textSize = 18.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(0xFF4A2E1E.toInt())
         })
@@ -129,31 +132,62 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(14), dp(11), dp(14), dp(11))
             setOnClickListener { onOverlayButtonClicked() }
         }
         heroCard.addView(overlayBtn)
 
-        // Quick demo buttons for instant delight inside Sandbox
-        val demoRow = LinearLayout(this).apply {
+        // Scene mode switch row (Garden vs Pond)
+        val sceneRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, 0)
         }
-        for ((lbl, act) in listOf("🌰 立刻施肥" to "fertilize", "🍎 立刻摇果" to "harvest")) {
+        gardenModeBtn = TextView(this).apply {
+            text = "🌱 窗台花田种菜"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { updateAndSave(cfg.copy(pondMode = false)) }
+        }
+        pondModeBtn = TextView(this).apply {
+            text = "🐟 鱼儿小池塘"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { updateAndSave(cfg.copy(pondMode = true)) }
+        }
+        sceneRow.addView(gardenModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        sceneRow.addView(pondModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heroCard.addView(sceneRow)
+
+        // Quick demo triggers
+        val demoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        for ((lbl, act) in listOf("🌰 施肥" to "fertilize", "🍎 摇果" to "harvest", "🎣 抓鱼" to "fish", "💦 戏水" to "splash")) {
             val btn = TextView(this).apply {
                 text = lbl
-                textSize = 12.5f
+                textSize = 12f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(0xFF4A2E1E.toInt())
                 gravity = Gravity.CENTER
                 background = pillBg(false)
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                setOnClickListener { sandbox.forceDemoAction(act) }
+                setPadding(dp(6), dp(7), dp(6), dp(7))
+                setOnClickListener {
+                    if (act in listOf("fish", "splash") && !cfg.pondMode) {
+                        updateAndSave(cfg.copy(pondMode = true))
+                    } else if (act in listOf("fertilize", "harvest") && cfg.pondMode) {
+                        updateAndSave(cfg.copy(pondMode = false))
+                    }
+                    sandbox.forceDemoAction(act)
+                }
             }
-            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(4), 0, dp(4), 0)
-            }
-            demoRow.addView(btn, lp)
+            demoRow.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
         }
         heroCard.addView(demoRow)
         col.addView(heroCard)
@@ -184,9 +218,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 13f
                 setTypeface(null, Typeface.BOLD)
                 setPadding(dp(12), dp(8), dp(12), dp(8))
-                setOnClickListener {
-                    updateAndSave(cfg.copy(breed = br))
-                }
+                setOnClickListener { updateAndSave(cfg.copy(breed = br)) }
             }
             breedButtons[br] = chip
             chipRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -199,67 +231,103 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(12)
         })
 
-        // Toggles Card (Xmas + Garden)
+        // 4-Edge Screen Farm/Pond Activation Card!
+        val edgeCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = paperCardBg()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val edgeHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        edgeHeader.addView(sectionTitle("屏幕四边分布（可多选，小猫会巡逻四边！）"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        allEdgesBtn = TextView(this).apply {
+            text = "✨ 四边全开"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener {
+                val allOn = cfg.enabledEdges.size == ScreenEdge.entries.size
+                val next = if (allOn) setOf(ScreenEdge.BOTTOM) else ScreenEdge.entries.toSet()
+                updateAndSave(cfg.copy(enabledEdges = next))
+            }
+        }
+        edgeHeader.addView(allEdgesBtn)
+        edgeCard.addView(edgeHeader)
+
+        val edgeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        for (edge in listOf(ScreenEdge.BOTTOM, ScreenEdge.TOP, ScreenEdge.LEFT, ScreenEdge.RIGHT)) {
+            val eb = TextView(this).apply {
+                text = edge.zhName
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setOnClickListener {
+                    val cur = cfg.enabledEdges.toMutableSet()
+                    if (edge in cur) {
+                        if (cur.size > 1) cur.remove(edge)
+                        else Toast.makeText(this@MainActivity, "至少保留一条活跃边缘哦", Toast.LENGTH_SHORT).show()
+                    } else {
+                        cur.add(edge)
+                    }
+                    updateAndSave(cfg.copy(enabledEdges = cur))
+                }
+            }
+            edgeButtons[edge] = eb
+            edgeRow.addView(eb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        }
+        edgeCard.addView(edgeRow)
+        col.addView(edgeCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+        })
+
+        // Toggles Card
         val togglesCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = paperCardBg()
             setPadding(dp(14), dp(10), dp(14), dp(10))
         }
-        togglesCard.addView(sectionTitle("节日装扮与窗台显示"))
+        togglesCard.addView(sectionTitle("节日装扮与场景显示"))
         togglesCard.addView(makeSwitch("圣诞红帽毛衣 + 金铃铛", cfg.christmasOutfit) {
             updateAndSave(cfg.copy(christmasOutfit = it))
         })
         togglesCard.addView(makeSwitch("闪灯圣诞树（含礼物盒）", cfg.christmasTree) {
             updateAndSave(cfg.copy(christmasTree = it))
         })
-        togglesCard.addView(makeSwitch("冬日飘雪与草顶积雪", cfg.snowEnabled) {
+        togglesCard.addView(makeSwitch("冬日飘雪与边缘积雪", cfg.snowEnabled) {
             updateAndSave(cfg.copy(snowEnabled = it))
         })
-        togglesCard.addView(makeSwitch("显示动态可压草坪与作物", cfg.showGarden) {
+        togglesCard.addView(makeSwitch("显示边缘草坪 / 小池塘", cfg.showGarden) {
             updateAndSave(cfg.copy(showGarden = it))
         })
         col.addView(togglesCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(12)
         })
 
-        // Scale, Dock & FPS Card
+        // Scale & FPS Card
         val tuneCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = paperCardBg()
             setPadding(dp(14), dp(12), dp(14), dp(14))
         }
-        tuneCard.addView(sectionTitle("悬浮窗位置与大小微调"))
-
-        val dockRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(10))
-        }
-        for (dm in DockMode.entries) {
-            val b = TextView(this).apply {
-                text = dm.zhName
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setTypeface(null, Typeface.BOLD)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener { updateAndSave(cfg.copy(dockMode = dm)) }
-            }
-            dockButtons[dm] = b
-            dockRow.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            })
-        }
-        tuneCard.addView(dockRow)
-
+        tuneCard.addView(sectionTitle("大小、底部避让与刷新帧率"))
         tuneCard.addView(makeSlider("猫咪体型", cfg.catDp - 36, 56) { p ->
             updateAndSave(cfg.copy(catDp = 36 + p))
         })
         tuneCard.addView(makeSlider("作物/果树大小", cfg.plantDp - 14, 20) { p ->
             updateAndSave(cfg.copy(plantDp = 14 + p))
         })
-        tuneCard.addView(makeSlider("草坪茂密程度", (cfg.lawn * 100).roundToInt(), 100) { p ->
+        tuneCard.addView(makeSlider("草坪茂密 / 水深程度", (cfg.lawn * 100).roundToInt(), 100) { p ->
             updateAndSave(cfg.copy(lawn = p / 100f))
         })
-        tuneCard.addView(makeSlider("屏幕底部避让高度 (dp)", cfg.bottomOffsetDp, 160) { p ->
+        tuneCard.addView(makeSlider("底部手势栏避让高度 (dp)", cfg.bottomOffsetDp, 160) { p ->
             updateAndSave(cfg.copy(bottomOffsetDp = p))
         })
 
@@ -280,7 +348,6 @@ class MainActivity : AppCompatActivity() {
             })
         }
         tuneCard.addView(fpsRow)
-
         col.addView(tuneCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(12)
         })
@@ -352,8 +419,17 @@ class MainActivity : AppCompatActivity() {
             view.background = pillBg(sel)
             view.setTextColor(if (sel) Color.WHITE else 0xFF4A2E1E.toInt())
         }
-        for ((dm, view) in dockButtons) {
-            val sel = dm == cfg.dockMode
+        gardenModeBtn.background = pillBg(!cfg.pondMode)
+        gardenModeBtn.setTextColor(if (!cfg.pondMode) Color.WHITE else 0xFF4A2E1E.toInt())
+        pondModeBtn.background = pillBg(cfg.pondMode)
+        pondModeBtn.setTextColor(if (cfg.pondMode) Color.WHITE else 0xFF4A2E1E.toInt())
+
+        val allOn = cfg.enabledEdges.size == ScreenEdge.entries.size
+        allEdgesBtn.background = pillBg(allOn)
+        allEdgesBtn.setTextColor(if (allOn) Color.WHITE else 0xFF4A2E1E.toInt())
+
+        for ((edge, view) in edgeButtons) {
+            val sel = edge in cfg.enabledEdges
             view.background = pillBg(sel)
             view.setTextColor(if (sel) Color.WHITE else 0xFF4A2E1E.toInt())
         }
@@ -367,16 +443,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateOverlayUi() {
         val hasPerm = Settings.canDrawOverlays(this)
-        val running = CatOverlayService.isRunning || cfg.overlayEnabled && hasPerm
+        val running = CatOverlayService.isRunning || (cfg.overlayEnabled && hasPerm)
         when {
             !hasPerm -> {
-                statusSub.text = "当前仅在下方试玩；点击按钮授予「悬浮窗权限」即可在任何 App 上方养猫！"
+                statusSub.text = "支持花田种菜 / 鱼儿池塘切换与屏幕四边环绕；授予悬浮窗权限即可全局陪你！"
                 overlayBtn.text = getString(R.string.overlay_need_perm)
                 overlayBtn.background = pillBg(false)
                 overlayBtn.setTextColor(0xFF4A2E1E.toInt())
             }
             running -> {
-                statusSub.text = "悬浮小猫正在屏幕运行中（点击猫猫摸摸 / 双击猫猫返回设置）"
+                statusSub.text = "悬浮小猫正在屏幕运行中（点击猫猫摸摸 / 双击返回控制台）"
                 overlayBtn.text = getString(R.string.overlay_stop)
                 overlayBtn.background = GradientDrawable().apply {
                     setColor(0xFFE86A60.toInt())
@@ -386,7 +462,7 @@ class MainActivity : AppCompatActivity() {
                 overlayBtn.setTextColor(Color.WHITE)
             }
             else -> {
-                statusSub.text = "已授权悬浮窗权限！开启后可在手机桌面与任意应用上方陪伴你"
+                statusSub.text = "已授权悬浮窗权限！开启后可贴在手机底部、顶部或左右两侧边"
                 overlayBtn.text = getString(R.string.overlay_start)
                 overlayBtn.background = pillBg(true)
                 overlayBtn.setTextColor(Color.WHITE)

@@ -7,17 +7,22 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.RectF
 import com.catgardener.app.assets.PlantAndDecorAssets
 import com.catgardener.app.engine.CatSimulation
 import com.catgardener.app.engine.GardenSimulation
+import com.catgardener.app.model.ScreenEdge
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Shared Canvas renderer used cleanly by BOTH the global overlay windows and the in-app sandbox.
+ * Shared Canvas renderer used cleanly by BOTH the global 4-edge overlay windows and the in-app sandbox,
+ * supporting both Flower/Crop Garden mode and Lotus Fish Pond mode!
  */
 object GardenCanvasRenderer {
 
@@ -30,11 +35,192 @@ object GardenCanvasRenderer {
         color = 0xFF4A2E1E.toInt()
         style = Paint.Style.STROKE
     }
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFECFCFF.toInt()
+        style = Paint.Style.STROKE
+    }
+    private val crestPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFD4F6FC.toInt()
+        style = Paint.Style.STROKE
+    }
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
     private val moundPath = Path()
     private val capPath = Path()
+    private val tempRect = RectF()
+    private val tailPath = Path()
+
+    fun applyEdgeTransform(canvas: Canvas, edge: ScreenEdge, viewW: Float, viewH: Float) {
+        when (edge) {
+            ScreenEdge.BOTTOM, ScreenEdge.TOP -> Unit
+            ScreenEdge.LEFT -> {
+                canvas.translate(viewW, 0f)
+                canvas.rotate(90f)
+            }
+            ScreenEdge.RIGHT -> {
+                canvas.translate(0f, viewH)
+                canvas.rotate(-90f)
+            }
+        }
+    }
+
+    fun drawStripScene(
+        canvas: Canvas,
+        W: Int,
+        H: Int,
+        density: Float,
+        lawn: Float,
+        christmasTree: Boolean,
+        snowEnabled: Boolean,
+        pondMode: Boolean,
+        garden: GardenSimulation,
+        assets: PlantAndDecorAssets,
+        catLx: Float?,
+        activeJob: Int,
+        activeJobPlant: Int
+    ) {
+        if (pondMode) {
+            drawPondStrip(canvas, W, H, density, lawn, christmasTree, snowEnabled, garden, assets)
+        } else {
+            drawGardenStrip(canvas, W, H, density, lawn, christmasTree, snowEnabled, garden, assets, catLx, activeJob, activeJobPlant)
+        }
+    }
+
+    fun drawPondStrip(
+        canvas: Canvas,
+        W: Int,
+        H: Int,
+        density: Float,
+        lawn: Float,
+        christmasTree: Boolean,
+        snowEnabled: Boolean,
+        garden: GardenSimulation,
+        assets: PlantAndDecorAssets
+    ) {
+        if (W <= 0 || H <= 0) return
+        val bottomInset = max(2f, 2f * density)
+        val floorY = H - bottomInset
+        val pondH = max(18f * density, (24f + 10f * lawn) * density)
+        val yTop = max(4f, floorY - pondH)
+
+        // 1) Grassy/snowy bank rim + translucent wave pond body
+        moundPath.reset()
+        capPath.reset()
+        val rimOffset = 3.5f * density
+        moundPath.moveTo(0f, H.toFloat())
+        capPath.moveTo(0f, yTop)
+        var x = 0f
+        while (x <= W) {
+            val wy = yTop + sin(x * 0.045f + garden.swayTime * 2.4f) * 1.2f * density +
+                cos(x * 0.09f - garden.swayTime * 1.6f) * 0.6f * density
+            if (x == 0f) {
+                moundPath.lineTo(0f, wy - rimOffset)
+            } else {
+                moundPath.lineTo(x, wy - rimOffset)
+            }
+            capPath.lineTo(x, wy)
+            x += 8f
+        }
+        moundPath.lineTo(W.toFloat(), H.toFloat())
+        moundPath.close()
+        moundPaint.color = if (snowEnabled) 0xFFEBF3F9.toInt() else 0xFF72AC52.toInt()
+        moundPaint.alpha = 235
+        canvas.drawPath(moundPath, moundPaint)
+
+        capPath.lineTo(W.toFloat(), H.toFloat())
+        capPath.lineTo(0f, H.toFloat())
+        capPath.close()
+        moundPaint.color = if (snowEnabled) 0xCC70BCDE.toInt() else 0xCC62C8D6.toInt()
+        canvas.drawPath(capPath, moundPaint)
+
+        // Shimmering pond crest highlight
+        crestPaint.strokeWidth = max(1.5f, 1.8f * density)
+        val crestPath = Path()
+        x = 6f * density
+        var started = false
+        while (x <= W - 6f * density) {
+            val wy = yTop + sin(x * 0.045f + garden.swayTime * 2.4f) * 1.2f * density +
+                cos(x * 0.09f - garden.swayTime * 1.6f) * 0.6f * density
+            if (!started) {
+                crestPath.moveTo(x, wy)
+                started = true
+            } else {
+                crestPath.lineTo(x, wy)
+            }
+            x += 8f
+        }
+        canvas.drawPath(crestPath, crestPaint)
+
+        // 2) Lily pads & pink lotus bloom floating on pond
+        outlinePaint.strokeWidth = max(1.2f, 1.4f * density)
+        for ((uPad, hasBloom) in listOf(0.16f to false, 0.48f to true, 0.80f to false)) {
+            val lx = garden.leftPadPx + uPad * garden.bandWidthPx + sin(garden.swayTime * 1.4f + uPad * 5f) * 2f * density
+            val ly = yTop + pondH * 0.30f
+            val rx = 10f * density
+            val ry = 3.8f * density
+            tempRect.set(lx - rx, ly - ry, lx + rx, ly + ry)
+            moundPaint.color = 0xFF5CAE56.toInt()
+            moundPaint.alpha = 246
+            canvas.drawArc(tempRect, 14f, 332f, true, moundPaint)
+            outlinePaint.alpha = 225
+            canvas.drawArc(tempRect, 14f, 332f, true, outlinePaint)
+            if (hasBloom) {
+                moundPaint.color = 0xFFF896BA.toInt()
+                canvas.drawOval(lx - 4.5f * density, ly - 5.5f * density, lx + 4.5f * density, ly + 0.5f * density, moundPaint)
+                canvas.drawOval(lx - 4.5f * density, ly - 5.5f * density, lx + 4.5f * density, ly + 0.5f * density, outlinePaint)
+            }
+        }
+
+        // 3) Swimming colorful small fish with animated wavy tails
+        val bodyColors = intArrayOf(0xFFF67234.toInt(), 0xFF4AAEE8.toInt(), 0xFFF8D44A.toInt(), 0xFFF8F4EE.toInt())
+        val finColors = intArrayOf(0xFFFAC84A.toInt(), 0xFFBCECFF.toInt(), 0xFFFFF6C6.toInt(), 0xFFE83E3A.toInt())
+        for (f in garden.fishes) {
+            if (f.caught > 0f) continue
+            val fx = garden.leftPadPx + f.u * garden.bandWidthPx
+            val fy = yTop + 4f * density + f.depth * max(4f, pondH - 8f * density)
+            val bCol = bodyColors[f.kind % bodyColors.size]
+            val fCol = finColors[f.kind % finColors.size]
+            val bl = 6.2f * density
+            val bh = 2.9f * density
+            val wag = sin(garden.swayTime * (if (f.scared > 0f) 16f else 9f) + f.phase) * 2.2f * density
+
+            // Tail fin
+            val txBase = fx - f.dir * bl * 0.85f
+            val txTip = fx - f.dir * (bl + 4.5f * density)
+            tailPath.reset()
+            tailPath.moveTo(txBase, fy)
+            tailPath.lineTo(txTip, fy - bh * 1.15f + wag)
+            tailPath.lineTo(txTip, fy + bh * 1.15f + wag)
+            tailPath.close()
+            particlePaint.color = fCol
+            particlePaint.alpha = 240
+            canvas.drawPath(tailPath, particlePaint)
+
+            // Body
+            particlePaint.color = bCol
+            particlePaint.alpha = 246
+            canvas.drawOval(fx - bl, fy - bh, fx + bl, fy + bh, particlePaint)
+            outlinePaint.alpha = 220
+            canvas.drawOval(fx - bl, fy - bh, fx + bl, fy + bh, outlinePaint)
+
+            // Head accent dot + eye
+            particlePaint.color = 0xFF1A1A1A.toInt()
+            canvas.drawCircle(fx + f.dir * bl * 0.52f, fy - bh * 0.15f, max(1f, 0.9f * density), particlePaint)
+        }
+
+        // 4) Expanding concentric water ripples
+        ripplePaint.strokeWidth = max(1.2f, 1.3f * density)
+        for (rp in garden.ripples) {
+            val a = (200f * (rp.life / max(0.01f, rp.maxLife)).coerceIn(0f, 1f)).toInt()
+            if (a <= 8) continue
+            ripplePaint.alpha = a
+            canvas.drawOval(rp.x - rp.r, rp.y - rp.r * 0.34f, rp.x + rp.r, rp.y + rp.r * 0.34f, ripplePaint)
+        }
+
+        // 5) Christmas tree, snow & splash droplets
+        drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets)
+    }
 
     fun drawGardenStrip(
         canvas: Canvas,
@@ -69,6 +255,7 @@ object GardenCanvasRenderer {
             moundPath.close()
 
             moundPaint.color = if (snowEnabled) 0xFF487846.toInt() else 0xFF4E8640.toInt()
+            moundPaint.alpha = 255
             canvas.drawPath(moundPath, moundPaint)
 
             capPath.reset()
@@ -131,16 +318,7 @@ object GardenCanvasRenderer {
             canvas.drawLine(midX, midY, tipX, tipY, grassPaint)
         }
 
-        // 3) Christmas Tree on right side of strip
-        if (christmasTree && assets.scaledTree.isNotEmpty()) {
-            val tf = ((garden.treeTime * 2.2f).toInt()) % assets.scaledTree.size
-            val treeBmp = assets.scaledTree[tf]
-            val tx = max(garden.leftPadPx, W - treeBmp.width - 14f * density)
-            val ty = floorY - treeBmp.height + 2f * density
-            canvas.drawBitmap(treeBmp, tx, ty, bmpPaint)
-        }
-
-        // 4) Plants / wheat / fruit trees with wind sway, shaking harvest & fertilized shimmer
+        // 3) Plants / wheat / fruit trees
         val plantsList = assets.scaledPlants
         for (i in garden.plants.indices) {
             val p = garden.plants[i]
@@ -174,7 +352,42 @@ object GardenCanvasRenderer {
             }
         }
 
-        // 5) Snowflakes
+        // 4) Christmas Tree, Snow, Water/Fert Particles, & Harvest Fruits
+        drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets)
+
+        outlinePaint.strokeWidth = max(1f, 1.2f * density)
+        for (d in garden.harvestDrops) {
+            val a = (255f * (d.life / 0.45f).coerceIn(0f, 1f)).toInt()
+            if (a <= 8) continue
+            val rx = if (d.isGrain) d.radius + 1f * density else d.radius
+            val ry = if (d.isGrain) max(1.5f * density, d.radius - 0.8f * density) else d.radius
+            particlePaint.color = d.colorRgb
+            particlePaint.alpha = a
+            canvas.drawOval(d.x - rx, d.y - ry, d.x + rx, d.y + ry, particlePaint)
+            outlinePaint.alpha = a
+            canvas.drawOval(d.x - rx, d.y - ry, d.x + rx, d.y + ry, outlinePaint)
+        }
+    }
+
+    private fun drawChristmasSnowAndParticles(
+        canvas: Canvas,
+        W: Int,
+        H: Int,
+        floorY: Float,
+        density: Float,
+        christmasTree: Boolean,
+        snowEnabled: Boolean,
+        garden: GardenSimulation,
+        assets: PlantAndDecorAssets
+    ) {
+        if (christmasTree && assets.scaledTree.isNotEmpty()) {
+            val tf = ((garden.treeTime * 2.2f).toInt()) % assets.scaledTree.size
+            val treeBmp = assets.scaledTree[tf]
+            val tx = max(garden.leftPadPx, W - treeBmp.width - 14f * density)
+            val ty = floorY - treeBmp.height + 2f * density
+            canvas.drawBitmap(treeBmp, tx, ty, bmpPaint)
+        }
+
         if (snowEnabled) {
             for (f in garden.flakes) {
                 val a = if (f.settled <= 0f) 230 else (230f * (f.settled / 0.5f).coerceIn(0f, 1f)).toInt()
@@ -188,7 +401,6 @@ object GardenCanvasRenderer {
             }
         }
 
-        // 6) Water droplets, fertilizer granules & nutrient sparkles
         for (b in garden.particles) {
             val a = if (b.kind in intArrayOf(0, 2)) 255 else (235f * (b.life / max(0.01f, b.maxLife))).toInt().coerceIn(0, 255)
             when (b.kind) {
@@ -220,20 +432,6 @@ object GardenCanvasRenderer {
                     canvas.drawCircle(b.x, b.y, 1.1f * density, particlePaint)
                 }
             }
-        }
-
-        // 7) Bouncing harvested fruits & golden wheat grains
-        outlinePaint.strokeWidth = max(1f, 1.2f * density)
-        for (d in garden.harvestDrops) {
-            val a = (255f * (d.life / 0.45f).coerceIn(0f, 1f)).toInt()
-            if (a <= 8) continue
-            val rx = if (d.isGrain) d.radius + 1f * density else d.radius
-            val ry = if (d.isGrain) max(1.5f * density, d.radius - 0.8f * density) else d.radius
-            particlePaint.color = d.colorRgb
-            particlePaint.alpha = a
-            canvas.drawOval(d.x - rx, d.y - ry, d.x + rx, d.y + ry, particlePaint)
-            outlinePaint.alpha = a
-            canvas.drawOval(d.x - rx, d.y - ry, d.x + rx, d.y + ry, outlinePaint)
         }
     }
 

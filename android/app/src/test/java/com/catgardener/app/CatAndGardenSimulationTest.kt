@@ -4,6 +4,7 @@ import com.catgardener.app.engine.CatSimulation
 import com.catgardener.app.engine.GardenSimulation
 import com.catgardener.app.model.CatActions
 import com.catgardener.app.model.CatBreed
+import com.catgardener.app.model.ScreenEdge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,13 +14,17 @@ import kotlin.random.Random
 class CatAndGardenSimulationTest {
 
     @Test
-    fun all29ActionsAnd7BreedsDefined() {
-        assertEquals(29, CatActions.DEFS.size)
+    fun all31ActionsAnd4EdgesAnd7BreedsDefined() {
+        assertEquals(31, CatActions.DEFS.size)
         assertTrue(CatActions.DEFS.containsKey("fertilize"))
         assertTrue(CatActions.DEFS.containsKey("harvest"))
         assertTrue(CatActions.DEFS.containsKey("hiss"))
+        assertTrue(CatActions.DEFS.containsKey("splash"))
+        assertTrue(CatActions.DEFS.containsKey("fish"))
         assertEquals(7, CatBreed.entries.size)
-        assertTrue("fertilize" in CatActions.FLIPPABLE)
+        assertEquals(4, ScreenEdge.entries.size)
+        assertTrue("fish" in CatActions.FLIPPABLE)
+        assertTrue("splash" in CatActions.FLIPPABLE)
     }
 
     @Test
@@ -35,7 +40,6 @@ class CatAndGardenSimulationTest {
         val ratio = g.plants[1].grow / g.plants[0].grow
         assertEquals(3.0f, ratio, 0.001f)
 
-        // Pour fertilizer (job 8, frame 2) + burst sparkles
         g.fertBurstPlantIdx = 1
         g.updateEffects(
             dt = 0.05f,
@@ -52,8 +56,8 @@ class CatAndGardenSimulationTest {
             W = 900
         )
         val kinds = g.particles.map { it.kind }.toSet()
-        assertTrue(2 in kinds) // fertilizer granules
-        assertTrue(3 in kinds) // nutrient sparkles
+        assertTrue(2 in kinds)
+        assertTrue(3 in kinds)
     }
 
     @Test
@@ -61,23 +65,46 @@ class CatAndGardenSimulationTest {
         val g = GardenSimulation(Random(7))
         g.layoutPlants(900, 1, false, 1000L)
         val tree = g.plants[0]
-        tree.sp = 9 // Apple tree
+        tree.sp = 9
         tree.stage = 2
         tree.water = 1f
         tree.fert = 40f
         tree.harvestedAtMs = 1000L
 
-        // At 13s after harvest (14000ms), fertilized tree (>9s) is ripe!
         assertEquals(0, g.ripeFruitPlant(14000L))
-        // If not fertilized, 13s < 18s cooldown
         tree.fert = 0f
         assertEquals(-1, g.ripeFruitPlant(14000L))
 
-        // Fertilized burst spawns 8 harvest drops
         tree.fert = 40f
         g.harvestBurstPlantIdx = 0
         g.updateEffects(0.02f, 96, 1f, 6, 0, 2, 120f, 0f, 0f, { 50 }, false, 900)
         assertTrue(g.harvestDrops.size >= 8)
+    }
+
+    @Test
+    fun pondModeSpawnsFishCatchesAndSplashesWater() {
+        val g = GardenSimulation(Random(9))
+        g.leftPadPx = 16f
+        g.bandWidthPx = 800f
+        g.ensurePondFish(900)
+        assertTrue(g.fishes.size >= 4)
+
+        val sim = CatSimulation(g, Random(9))
+        sim.pondMode = true
+        sim.resetScene(sillYPos = 300f, x0 = 20f, x1 = 880f, screenFloorY = 700f, totalW = 900f, nowMs = 1000L)
+        sim.nextJobMs = 1000L
+
+        var t = 1000L
+        var sawFishOrSplash = false
+        repeat(220) {
+            t += 30L
+            sim.step(0.03f, t, 1f, 20f, 18f)
+            g.advancePond(0.03f, 900, 96, 1f, 0.85f, sim.job, sim.frame, sim.x, sim.state == "crawl")
+            if (sim.state == "fish" || sim.state == "splash") sawFishOrSplash = true
+        }
+        assertTrue(sawFishOrSplash)
+        assertTrue(g.ripples.isNotEmpty())
+        assertTrue(g.particles.isNotEmpty() || g.fishes.any { it.scared > 0f || it.caught > 0f })
     }
 
     @Test
@@ -87,7 +114,6 @@ class CatAndGardenSimulationTest {
         val sim = CatSimulation(g, Random(1))
         sim.resetScene(sillYPos = 300f, x0 = 40f, x1 = 360f, screenFloorY = 700f, totalW = 400f, nowMs = 1000L)
 
-        // Drag onto floor and release -> fall then wall climb back onto sill
         sim.onDragStart()
         assertTrue(sim.dragging)
         sim.onDragMove(-120f, 320f)
@@ -103,7 +129,6 @@ class CatAndGardenSimulationTest {
         assertFalse(sim.climbingBack)
         assertEquals(300f, sim.y, 1f)
 
-        // Swap duel triggers hiss bubbles and cleanly resolves
         var committed = false
         sim.startSwapDuel(t) { committed = true }
         assertTrue(sim.swapActive)

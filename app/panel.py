@@ -57,7 +57,7 @@ class SettingsPanel:
         self.hwnd = None
         self.open_flag = False
         self.w = 340
-        self.h = 574
+        self.h = 608
         self.dpi = 96
         self.hover_id = None
         self.drag_slider = -1
@@ -127,8 +127,14 @@ class SettingsPanel:
             y0 = ty1 + row * (th + D(6))
             self.hits[key] = (x0, y0, x0 + tw, y0 + th)
 
+        # Scene mode selector row (Garden vs Pond)
+        sy_mode = D(242)
+        for col, mkey in ((0, "scene:garden"), (1, "scene:pond")):
+            x0 = pad_x + col * (tw + gap)
+            self.hits[mkey] = (x0, sy_mode, x0 + tw, sy_mode + th)
+
         # FPS selector row (30 / 45 / 60 / 120)
-        fy = D(264)
+        fy = D(298)
         fw = (usable - gap * (len(FPS_OPTIONS) - 1)) // len(FPS_OPTIONS)
         fh = D(26)
         for i, fps_val in enumerate(FPS_OPTIONS):
@@ -137,13 +143,13 @@ class SettingsPanel:
 
         # 3 Sliders
         sx0, sx1 = D(22), W - D(22)
-        for idx, sy_dip in enumerate((326, 378, 430)):
+        for idx, sy_dip in enumerate((360, 412, 464)):
             sy = D(sy_dip)
             self.slider_tracks.append((sx0, sy, sx1, sy + D(8)))
             self.hits[f"slider:{idx}"] = (D(14), sy - D(12), W - D(14), sy + D(20))
 
         # Reset button & Close button
-        self.hits["reset"] = (D(20), D(466), W - D(20), D(500))
+        self.hits["reset"] = (D(20), D(500), W - D(20), D(534))
         self.hits["close"] = (W - D(92), H - D(44), W - D(18), H - D(14))
 
     def _draw_bgra(self) -> bytes:
@@ -238,8 +244,32 @@ class SettingsPanel:
                 tx = cx - tw // 2
             d.text((tx, cy - th // 2 - S * 2), label, fill=C_INK, font=font)
 
+        # Section 2.2: Scene Mode (Garden vs Pond)
+        for key, label, on in (
+            ("scene:garden", "窗台花田种菜", not cfg.pond_mode),
+            ("scene:pond", "鱼儿小池塘", cfg.pond_mode),
+        ):
+            rect = self.hits[key]
+            hot = (self.hover_id == key)
+            fill = ((C_MINT_HOVER if hot else C_MINT) if on else (C_PILL_HOVER if hot else C_PAPER2))
+            line = C_LINE if on else C_PILL_OFF_LINE
+            d.rounded_rectangle(sr(rect), radius=(rect[3] - rect[1]) * S // 2, fill=fill, outline=line, width=S)
+            font = f_pill_b if on else f_pill
+            tb = d.textbbox((0, 0), label, font=font)
+            tw, th = tb[2] - tb[0], tb[3] - tb[1]
+            cx = ((rect[0] + rect[2]) // 2) * S
+            cy = ((rect[1] + rect[3]) // 2) * S
+            if on:
+                tx = cx - tw // 2 + D(7) * S
+                ck_x = tx - D(14) * S
+                d.line([(ck_x, cy), (ck_x + D(3) * S, cy + D(3) * S), (ck_x + D(9) * S, cy - D(4) * S)],
+                       fill=C_INK, width=max(2, int(2 * S)))
+            else:
+                tx = cx - tw // 2
+            d.text((tx, cy - th // 2 - S * 2), label, fill=C_INK, font=font)
+
         # Section 2.5: FPS selector (30 / 45 / 60 / 120)
-        d.text((D(18) * S, D(243) * S), "刷新帧率", fill=C_INK2, font=f_sec)
+        d.text((D(18) * S, D(277) * S), "刷新帧率", fill=C_INK2, font=f_sec)
         for fps_val in FPS_OPTIONS:
             key = f"fps:{fps_val}"
             rect = self.hits[key]
@@ -283,7 +313,7 @@ class SettingsPanel:
             d.ellipse([kx * S - dr, kcy - dr, kx * S + dr, kcy + dr], fill=C_STRAW)
 
         # Divider + Reset pill
-        d.line([(D(20) * S, D(456) * S), ((W - D(20)) * S, D(456) * S)], fill=C_DIV, width=S)
+        d.line([(D(20) * S, D(490) * S), ((W - D(20)) * S, D(490) * S)], fill=C_DIV, width=S)
         r_rect = self.hits["reset"]
         flash = (self.reset_flash_until != 0 and now < self.reset_flash_until)
         r_hot = (self.hover_id == "reset")
@@ -291,7 +321,7 @@ class SettingsPanel:
             sr(r_rect), radius=(r_rect[3] - r_rect[1]) * S // 2,
             fill=C_MINT_HOVER if r_hot else C_MINT, outline=C_LINE, width=S
         )
-        r_txt = "已重置完成" if flash else "重置当前窗口的花朵"
+        r_txt = "已重置完成" if flash else ("重置池塘小鱼" if cfg.pond_mode else "重置当前窗口的花朵")
         tb = d.textbbox((0, 0), r_txt, font=f_pill_b)
         d.text(
             (((r_rect[0] + r_rect[2]) // 2) * S - (tb[2] - tb[0]) // 2,
@@ -337,7 +367,7 @@ class SettingsPanel:
     def open_near(self, sx: int, sy: int, sw: int, sh: int, dpi: int, target_hwnd):
         self.dpi = dpi
         self.w = self._dip(340)
-        self.h = self._dip(574)
+        self.h = self._dip(608)
         self.target_hwnd = target_hwnd
         self.hover_id = None
         self.drag_slider = -1
@@ -440,6 +470,10 @@ class SettingsPanel:
             if hit and hit.startswith("toggle:"):
                 tkey = hit.split(":", 1)[1]
                 self.engine.toggle_option(tkey)
+                self._push()
+                return 0
+            if hit and hit.startswith("scene:"):
+                self.engine.toggle_option(hit)
                 self._push()
                 return 0
             if hit and hit.startswith("fps:"):

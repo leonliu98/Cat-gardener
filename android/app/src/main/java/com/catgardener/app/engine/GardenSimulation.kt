@@ -69,13 +69,35 @@ data class GrassTuft(
     val phase: Float
 )
 
+data class PondFish(
+    var u: Float,
+    var depth: Float,
+    var dir: Int,
+    var speed: Float,
+    val kind: Int, // 0 coral goldfish, 1 azure killifish, 2 sunny lemon, 3 scarlet tancho koi
+    val phase: Float,
+    var scared: Float = 0f,
+    var caught: Float = 0f
+)
+
+data class PondRipple(
+    val x: Float,
+    val y: Float,
+    var r: Float,
+    val maxR: Float,
+    var life: Float,
+    val maxLife: Float
+)
+
 /**
- * Pure simulation state for the windowsill garden, crops, watering, pouch fertilizing,
- * wheat/fruit harvests, snowflakes, and crushable grass physics.
+ * Pure simulation state for the windowsill garden OR lotus fish pond, watering,
+ * pouch fertilizing, wheat/fruit harvests, pond splashes/catching, snow, and grass physics.
  */
 class GardenSimulation(private val rng: Random = Random.Default) {
 
     val plants = ArrayList<PlantInst>()
+    val fishes = ArrayList<PondFish>()
+    val ripples = ArrayList<PondRipple>()
     val particles = ArrayList<GardenParticle>()
     val harvestDrops = ArrayList<HarvestDrop>()
     val flakes = ArrayList<SnowFlake>()
@@ -93,6 +115,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     var splashPlantIdx = -1
     var fertBurstPlantIdx = -1
     var harvestBurstPlantIdx = -1
+    var pondSplashX = -1f
     private var bitAcc = 0f
     private var fertAcc = 0f
     private var harvestAcc = 0f
@@ -219,6 +242,111 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     fun plantWorldX(idx: Int, fallback: Float): Float {
         if (idx !in plants.indices) return fallback
         return leftPadPx + plants[idx].u * bandWidthPx
+    }
+
+    fun fishWorldX(idx: Int, fallback: Float): Float {
+        if (idx !in fishes.indices) return fallback
+        return leftPadPx + fishes[idx].u * bandWidthPx
+    }
+
+    fun catchableFish(): Int {
+        val cands = fishes.indices.filter { fishes[it].caught <= 0f && fishes[it].scared <= 0.2f }
+            .ifEmpty { fishes.indices.filter { fishes[it].caught <= 0f } }
+        return if (cands.isEmpty()) -1 else cands[rng.nextInt(cands.size)]
+    }
+
+    fun ensurePondFish(widthDp: Int) {
+        val targetN = (widthDp / 120 + 3).coerceIn(4, 9)
+        while (fishes.size < targetN) {
+            fishes.add(
+                PondFish(
+                    u = 0.08f + rng.nextFloat() * 0.84f,
+                    depth = 0.28f + rng.nextFloat() * 0.50f,
+                    dir = if (rng.nextBoolean()) 1 else -1,
+                    speed = 0.035f + rng.nextFloat() * 0.055f,
+                    kind = rng.nextInt(4),
+                    phase = rng.nextFloat() * (2f * PI.toFloat())
+                )
+            )
+        }
+        while (fishes.size > targetN) fishes.removeAt(fishes.lastIndex)
+    }
+
+    fun advancePond(
+        dt: Float,
+        W: Int,
+        H: Int,
+        density: Float,
+        lawn: Float,
+        job: Int,
+        catFrame: Int,
+        catLx: Float?,
+        catMoving: Boolean
+    ) {
+        val bottomInset = max(2f, 2f * density)
+        val pondH = max(18f * density, (24f + 10f * lawn) * density)
+        val waterTop = H - bottomInset - pondH
+
+        for (f in fishes) {
+            if (f.caught > 0f) {
+                f.caught = max(0f, f.caught - dt)
+                if (f.caught <= 0f) {
+                    f.u = if (rng.nextBoolean()) 0.08f else 0.92f
+                    f.dir = if (f.u < 0.5f) 1 else -1
+                }
+                continue
+            }
+            if (f.scared > 0f) f.scared = max(0f, f.scared - dt)
+            val spdMul = if (f.scared > 0f) 2.8f else 1.0f
+            f.u += f.dir * f.speed * spdMul * dt
+            if (f.u <= 0.05f) {
+                f.u = 0.05f
+                f.dir = 1
+            } else if (f.u >= 0.95f) {
+                f.u = 0.95f
+                f.dir = -1
+            }
+        }
+
+        if (catLx != null && catLx > 0f && catLx < W) {
+            if ((job == 10 || job == 12) && catFrame in 1..4 && rng.nextFloat() < dt * 10f) {
+                val rx = catLx + (rng.nextFloat() - 0.5f) * 28f * density
+                val ry = waterTop + (3f + rng.nextFloat() * 8f) * density
+                ripples.add(PondRipple(rx, ry, 2f * density, (14f + rng.nextFloat() * 10f) * density, 0.75f, 0.75f))
+                spawnSplash(rx, waterTop + 2f * density, density, if (job == 12) 3 else 2)
+            } else if (catMoving && rng.nextFloat() < dt * 6f) {
+                ripples.add(PondRipple(catLx, waterTop + 4f * density, 2f * density, 14f * density, 0.65f, 0.65f))
+            }
+        }
+
+        if (pondSplashX >= 0f) {
+            val sx = pondSplashX.coerceIn(4f, max(5f, W - 4f))
+            spawnSplash(sx, waterTop + 2f * density, density, 10)
+            ripples.add(PondRipple(sx, waterTop + 5f * density, 3f * density, 26f * density, 0.90f, 0.90f))
+            pondSplashX = -1f
+        }
+
+        if (fishes.isNotEmpty() && rng.nextFloat() < dt * 2.2f) {
+            val rf = fishes[rng.nextInt(fishes.size)]
+            if (rf.caught <= 0f) {
+                val fx = leftPadPx + rf.u * bandWidthPx
+                val fy = waterTop + rf.depth * max(4f, pondH - 4f * density)
+                ripples.add(PondRipple(fx, fy, 1.5f * density, 11f * density, 0.70f, 0.70f))
+            }
+        }
+
+        val rIter = ripples.iterator()
+        while (rIter.hasNext()) {
+            val rp = rIter.next()
+            rp.life -= dt
+            if (rp.life <= 0f) {
+                rIter.remove()
+            } else {
+                val t = 1f - rp.life / max(0.01f, rp.maxLife)
+                rp.r = rp.maxR * (0.2f + 0.8f * t)
+            }
+        }
+        while (ripples.size > 28) ripples.removeAt(0)
     }
 
     fun rebuildGrassGeometry(W: Int, H: Int, density: Float, lawn: Float, snow: Boolean) {

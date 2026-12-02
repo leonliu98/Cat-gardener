@@ -274,6 +274,15 @@ class WindowGardenerEngine:
             target = not self.cfg.autostart
             if set_autostart(target):
                 self.cfg.autostart = target
+        elif key in ("pond", "scene:pond", "scene:garden"):
+            new_pond = (not self.cfg.pond_mode) if key == "pond" else (key == "scene:pond")
+            if new_pond != self.cfg.pond_mode:
+                self.cfg.pond_mode = new_pond
+                self.job = 0
+                self.job_plant = -1
+                self._set_pour_front(False)
+                self.next_job_time = self.now() + 300
+                self.rush_until = self.now() + 20000
         self.cfg.save()
 
     def _apply_timer_fps(self):
@@ -802,7 +811,7 @@ class WindowGardenerEngine:
 
     def _current_bitmap(self) -> Bitmap:
         flip = False
-        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest", "fertilize") and self.dir < 0:
+        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest", "fertilize", "splash", "fish") and self.dir < 0:
             flip = True
         elif self.state in ("wall", "leap", "ledge") and self.climb_mirror:
             flip = True
@@ -1006,6 +1015,7 @@ class WindowGardenerEngine:
             self.cfg.christmas_tree, self.cfg.snow_enabled, dt,
             self.job, self.job_plant, self.frame, self.x, sdx, sup,
             cat_on_sill=cat_on_sill, cat_moving=cat_moving,
+            pond_mode=self.cfg.pond_mode,
         )
         self.garden_surf.push_bytes(self.hwnd_garden, x0, r.top - H, W, H, bgra_bytes)
         if not self.garden_visible:
@@ -1390,15 +1400,15 @@ class WindowGardenerEngine:
                 self.enter_state("idle")
                 self.target_hold_until = now + 1200
 
-        if self.pour_front and self.job not in (1, 2, 5, 6, 7, 8):
+        if self.pour_front and self.job not in (1, 2, 5, 6, 7, 8, 9, 10, 11, 12):
             self._set_pour_front(False)
 
-        if self.state in ("tend", "water", "crawl", "harvest", "fertilize"):
+        if self.state in ("tend", "water", "crawl", "harvest", "fertilize", "splash", "fish"):
             self.busy += dt
         elif self.busy > 0:
             self.busy = max(0.0, self.busy - dt * 0.08)
 
-        # Gardener AI
+        # Gardener / Pond Cat AI
         if not self.dragging and not self.drop_falling and not self.walk_home and not self.climb_up and not self.ledge_up:
             if self.job and self.job_win and (not user32.IsWindow(self.job_win) or not user32.IsWindowVisible(self.job_win) or user32.IsIconic(self.job_win)):
                 self.job = 0
@@ -1408,7 +1418,56 @@ class WindowGardenerEngine:
 
             jw = self.job_win if (self.job_win and user32.IsWindow(self.job_win)) else self.target
             ga = self.garden_mgr.gardens.get(jw)
-            if ga and ga.plants:
+            if ga and self.cfg.pond_mode:
+                self.garden_mgr.ensure_pond_fish(ga, max(300, int((self.edge_x1 - self.edge_x0) * 96 / max(1, self.dpi))))
+                if self.job == 0 and now >= self.next_job_time and not self.hovering and self.state in ("idle", "crawl"):
+                    fi = self.garden_mgr.catchable_fish(ga)
+                    if fi >= 0 and random.randint(0, 99) < 62:
+                        self.job = 9
+                        self.job_plant = fi
+                        self.job_win = jw
+                        self._set_pour_front(True)
+                    elif ga.fishes:
+                        self.job = 11
+                        self.job_plant = random.randint(0, len(ga.fishes) - 1)
+                        self.job_win = jw
+                        self._set_pour_front(True)
+                if self.job in (9, 11) and 0 <= self.job_plant < len(ga.fishes):
+                    fx = self.garden_mgr.fish_world_x(ga, self.job_plant, self.x)
+                    goal = fx - (22.0 * dp if self.job == 9 else 0.0)
+                    goal = max(float(self.edge_x0), min(float(self.edge_x1), goal))
+                    d = goal - self.x
+                    if abs(d) > int(7 * dp):
+                        if self.state != "crawl":
+                            self.enter_state("crawl")
+                        self.dir = 1 if d > 0 else -1
+                    else:
+                        if self.job == 9:
+                            self.dir = 1 if fx >= self.x else -1
+                            self.enter_state("fish")
+                            self.job_end = now + 1050
+                            self.job = 10
+                        else:
+                            self.enter_state("splash")
+                            self.job_end = now + 840
+                            self.job = 12
+                elif self.job in (10, 12) and now >= self.job_end:
+                    if 0 <= self.job_plant < len(ga.fishes):
+                        f_obj = ga.fishes[self.job_plant]
+                        self.garden_mgr.pond_splash_x = self.garden_mgr.fish_world_x(ga, self.job_plant, self.x) - self.garden_mgr.g_x0
+                        if self.job == 10:
+                            f_obj.caught = 1.6
+                            for other in ga.fishes:
+                                other.scared = max(other.scared, 1.5)
+                        else:
+                            f_obj.scared = max(f_obj.scared, 1.2)
+                    self.job = 0
+                    self.job_plant = -1
+                    self.job_win = None
+                    self._set_pour_front(False)
+                    self.enter_state("idle")
+                    self.next_job_time = now + (random.randint(900, 1800) if now < self.rush_until else random.randint(2400, 5200))
+            elif ga and ga.plants:
                 if self.job == 0 and now >= self.next_job_time and not self.hovering and self.state in ("idle", "crawl"):
                     th = self.garden_mgr.thirstiest_plant(ga)
                     if th >= 0:
@@ -1593,6 +1652,7 @@ class WindowGardenerEngine:
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.christmas_outfit else 0), 10, "小猫圣诞装扮")
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.christmas_tree else 0), 11, "圣诞树彩蛋")
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.snow_enabled else 0), 12, "窗台飘雪")
+        user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.pond_mode else 0), 14, "鱼儿小池塘（抓鱼戏水）")
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.autostart else 0), 13, "开机自启动")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, 99, "退出")
@@ -1617,6 +1677,10 @@ class WindowGardenerEngine:
             self.toggle_option("snow")
         elif cmd == 13:
             self.toggle_option("autostart")
+        elif cmd == 14:
+            self.toggle_option("pond")
+            if self.panel and self.panel.open_flag:
+                self.panel._push()
         elif 20 <= cmd <= 22:
             self.cfg.density = cmd - 20
             self.force_layout = True

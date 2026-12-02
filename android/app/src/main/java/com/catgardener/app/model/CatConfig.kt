@@ -16,9 +16,22 @@ enum class CatBreed(val id: String, val zhName: String, val enName: String) {
     }
 }
 
-enum class DockMode(val id: String, val zhName: String) {
-    BOTTOM("bottom", "屏幕底部（避让导航栏）"),
-    TOP("top", "屏幕顶部栏下方")
+enum class ScreenEdge(val id: String, val zhName: String) {
+    BOTTOM("bottom", "底部边"),
+    RIGHT("right", "右侧边"),
+    TOP("top", "顶部边"),
+    LEFT("left", "左侧边");
+
+    companion object {
+        fun parseSet(raw: String?): Set<ScreenEdge> {
+            if (raw.isNullOrBlank()) return setOf(BOTTOM)
+            val out = raw.split(",").mapNotNull { tok -> entries.firstOrNull { it.id == tok.trim() } }.toSet()
+            return out.ifEmpty { setOf(BOTTOM) }
+        }
+
+        fun serializeSet(edges: Set<ScreenEdge>): String =
+            edges.ifEmpty { setOf(BOTTOM) }.joinToString(",") { it.id }
+    }
 }
 
 data class ActionDef(
@@ -58,13 +71,15 @@ object CatActions {
         "birdwatch" to ActionDef(6, 155, loop = false),
         "roll" to ActionDef(6, 175, loop = false),
         "harvest" to ActionDef(6, 145, loop = false),
-        "fertilize" to ActionDef(6, 210, loop = false)
+        "fertilize" to ActionDef(6, 210, loop = false),
+        "splash" to ActionDef(6, 135, loop = false),
+        "fish" to ActionDef(6, 175, loop = false)
     )
 
     val FLIPPABLE: Set<String> = setOf(
         "crawl", "wall", "leap", "ledge", "hiss", "stretch",
         "groom", "play", "yawn", "loaf", "knead", "scratch",
-        "birdwatch", "roll", "harvest", "fertilize"
+        "birdwatch", "roll", "harvest", "fertilize", "splash", "fish"
     )
 
     const val HAT_SPEC = 130f
@@ -75,16 +90,17 @@ object CatActions {
 
 data class AppConfig(
     val breed: CatBreed = CatBreed.BLACK,
+    val pondMode: Boolean = false,
     val christmasOutfit: Boolean = false,
     val christmasTree: Boolean = true,
     val snowEnabled: Boolean = true,
     val showGarden: Boolean = true,
     val overlayEnabled: Boolean = false,
-    val dockMode: DockMode = DockMode.BOTTOM,
+    val enabledEdges: Set<ScreenEdge> = setOf(ScreenEdge.BOTTOM),
     val catDp: Int = 56,
     val plantDp: Int = 22,
     val lawn: Float = 0.85f,
-    val density: Int = 1, // 0 sparse, 1 normal, 2 lush
+    val density: Int = 1,
     val targetFps: Int = 60,
     val bottomOffsetDp: Int = 56
 )
@@ -105,12 +121,13 @@ object ConfigStore {
         val sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         return AppConfig(
             breed = CatBreed.fromId(sp.getString("breed", CatBreed.BLACK.id)),
+            pondMode = sp.getBoolean("pond_mode", false),
             christmasOutfit = sp.getBoolean("christmas_outfit", false),
             christmasTree = sp.getBoolean("christmas_tree", true),
             snowEnabled = sp.getBoolean("snow_enabled", true),
             showGarden = sp.getBoolean("show_garden", true),
             overlayEnabled = sp.getBoolean("overlay_enabled", false),
-            dockMode = if (sp.getString("dock_mode", "bottom") == "top") DockMode.TOP else DockMode.BOTTOM,
+            enabledEdges = ScreenEdge.parseSet(sp.getString("enabled_edges", ScreenEdge.BOTTOM.id)),
             catDp = sp.getInt("cat_dp", 56).coerceIn(36, 92),
             plantDp = sp.getInt("plant_dp", 22).coerceIn(14, 34),
             lawn = sp.getFloat("lawn", 0.85f).coerceIn(0f, 1f),
@@ -123,12 +140,13 @@ object ConfigStore {
     fun save(context: Context, cfg: AppConfig) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putString("breed", cfg.breed.id)
+            .putBoolean("pond_mode", cfg.pondMode)
             .putBoolean("christmas_outfit", cfg.christmasOutfit)
             .putBoolean("christmas_tree", cfg.christmasTree)
             .putBoolean("snow_enabled", cfg.snowEnabled)
             .putBoolean("show_garden", cfg.showGarden)
             .putBoolean("overlay_enabled", cfg.overlayEnabled)
-            .putString("dock_mode", cfg.dockMode.id)
+            .putString("enabled_edges", ScreenEdge.serializeSet(cfg.enabledEdges))
             .putInt("cat_dp", cfg.catDp)
             .putInt("plant_dp", cfg.plantDp)
             .putFloat("lawn", cfg.lawn)

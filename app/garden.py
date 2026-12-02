@@ -50,11 +50,35 @@ class PlantInst:
 
 
 @dataclass
+class PondFish:
+    u: float
+    depth: float
+    dir: int
+    speed: float
+    kind: int  # 0 coral goldfish, 1 azure killifish, 2 sunny lemon, 3 scarlet tancho koi
+    phase: float
+    scared: float = 0.0
+    caught: float = 0.0
+
+
+@dataclass
+class PondRipple:
+    x: float
+    y: float
+    r: float
+    max_r: float
+    life: float
+    max_life: float
+
+
+@dataclass
 class Garden:
     hwnd: int
     species: int
     width_dip: int = 0
     plants: list[PlantInst] = field(default_factory=list)
+    fishes: list[PondFish] = field(default_factory=list)
+    ripples: list[PondRipple] = field(default_factory=list)
     last_seen: int = 0
     grace_until: int = 0
     fresh_start: bool = False
@@ -137,6 +161,7 @@ class GardenManager:
         self.splash_plant = -1
         self.fert_acc = 0.0
         self.fert_burst_plant = -1
+        self.pond_splash_x = -1.0
         self.harvest_drops: list[HarvestDrop] = []
         self.harvest_acc = 0.0
         self.harvest_burst_plant = -1
@@ -311,6 +336,252 @@ class GardenManager:
         if not g or idx < 0 or idx >= len(g.plants):
             return fallback_x
         return float(self.g_x0 + self.left_pad + g.plants[idx].u * self.band_w)
+
+    def fish_world_x(self, g: Garden | None, idx: int, fallback_x: float) -> float:
+        if not g or idx < 0 or idx >= len(g.fishes):
+            return fallback_x
+        return float(self.g_x0 + self.left_pad + g.fishes[idx].u * self.band_w)
+
+    def catchable_fish(self, g: Garden) -> int:
+        cands = [i for i, f in enumerate(g.fishes) if f.caught <= 0.0 and f.scared <= 0.2]
+        if not cands:
+            cands = [i for i, f in enumerate(g.fishes) if f.caught <= 0.0]
+        return random.choice(cands) if cands else -1
+
+    def ensure_pond_fish(self, g: Garden, w_dip: int):
+        target_n = max(4, min(9, w_dip // 130 + 2))
+        while len(g.fishes) < target_n:
+            g.fishes.append(PondFish(
+                u=random.uniform(0.08, 0.92),
+                depth=random.uniform(0.28, 0.78),
+                dir=1 if random.random() < 0.5 else -1,
+                speed=random.uniform(0.035, 0.085),
+                kind=random.randint(0, 3),
+                phase=random.uniform(0.0, 6.28),
+            ))
+        if len(g.fishes) > target_n:
+            g.fishes = g.fishes[:target_n]
+
+    def advance_pond(self, g: Garden, dt: float, W: int, H: int, dpi: int, lawn: float,
+                     job: int, job_plant: int, cat_frame: int, cat_lx: float | None, cat_moving: bool):
+        dp = dpi / 96.0
+        bottom_inset = max(1, int(1 * dp))
+        pond_h = max(int(18 * dp), int((24.0 + 10.0 * lawn) * dp))
+        water_top = H - bottom_inset - pond_h
+
+        for f in g.fishes:
+            if f.caught > 0.0:
+                f.caught = max(0.0, f.caught - dt)
+                if f.caught <= 0.0:
+                    f.u = 0.08 if random.random() < 0.5 else 0.92
+                    f.dir = 1 if f.u < 0.5 else -1
+                continue
+            if f.scared > 0.0:
+                f.scared = max(0.0, f.scared - dt)
+            spd_mul = 2.8 if f.scared > 0.0 else 1.0
+            f.u += f.dir * f.speed * spd_mul * dt
+            if f.u <= 0.05:
+                f.u = 0.05
+                f.dir = 1
+            elif f.u >= 0.95:
+                f.u = 0.95
+                f.dir = -1
+
+        # Ripples & splashes from cat pawing water, catching fish, or walking near rim
+        if cat_lx is not None and 0.0 < cat_lx < W:
+            if job in (10, 12) and cat_frame in (1, 2, 3, 4) and random.random() < dt * 10.0:
+                rx = cat_lx + random.uniform(-16.0, 16.0) * dp
+                ry = water_top + random.uniform(3.0, 10.0) * dp
+                g.ripples.append(PondRipple(rx, ry, 2.0 * dp, random.uniform(14.0, 24.0) * dp, 0.75, 0.75))
+                self.spawn_splash(rx, water_top + 2.0 * dp, 3 if job == 12 else 2)
+            elif cat_moving and random.random() < dt * 6.0:
+                g.ripples.append(PondRipple(cat_lx, water_top + 4.0 * dp, 2.0 * dp, 14.0 * dp, 0.65, 0.65))
+
+        if self.pond_splash_x >= 0.0:
+            sx = max(4.0, min(float(W - 4), self.pond_splash_x))
+            self.spawn_splash(sx, water_top + 2.0 * dp, 10)
+            g.ripples.append(PondRipple(sx, water_top + 5.0 * dp, 3.0 * dp, 26.0 * dp, 0.90, 0.90))
+            self.pond_splash_x = -1.0
+
+        # Occasional fish surfacing ripple
+        if g.fishes and random.random() < dt * 2.2:
+            rf = random.choice(g.fishes)
+            if rf.caught <= 0.0:
+                fx = self.left_pad + rf.u * self.band_w
+                fy = water_top + rf.depth * (pond_h - 4.0 * dp)
+                g.ripples.append(PondRipple(fx, fy, 1.5 * dp, 11.0 * dp, 0.70, 0.70))
+
+        alive_r = []
+        for rp in g.ripples:
+            rp.life -= dt
+            if rp.life > 0.0:
+                t_r = 1.0 - rp.life / rp.max_life
+                rp.r = rp.max_r * (0.2 + 0.8 * t_r)
+                alive_r.append(rp)
+        g.ripples = alive_r[-28:]
+
+    def _draw_pond(self, buf: np.ndarray, g: Garden, W: int, H: int, dpi: int, lawn: float, snow: bool):
+        buf.fill(0)
+        dp = dpi / 96.0
+        bottom_inset = max(1, int(1 * dp))
+        pond_h = max(int(18 * dp), int((24.0 + 10.0 * lawn) * dp))
+        y_bot = H - bottom_inset
+        y_top = max(2, y_bot - pond_h)
+
+        # Edge feathering so the pond sits seamlessly onto any window title bar
+        edge_w = max(8.0, 22.0 * dp)
+        xs = np.arange(W, dtype=np.float32)
+        edge = np.clip(np.minimum(xs / edge_w, (W - 1 - xs) / edge_w), 0.0, 1.0)
+
+        # Bank grassy & stone border framing water
+        ys = np.arange(y_top - int(5 * dp), H, dtype=np.float32)[:, None]
+        if len(ys) > 0:
+            wave_y = y_top + np.sin(xs * 0.045 + self.sway_t * 2.4) * (1.2 * dp) + np.cos(xs * 0.09 - self.sway_t * 1.6) * (0.6 * dp)
+            in_water = ys >= wave_y[None, :]
+            depth_k = np.clip((ys - wave_y[None, :]) / max(1.0, float(pond_h)), 0.0, 1.0)
+            in_rim = (ys >= (wave_y[None, :] - 3.2 * dp)) & (~in_water)
+
+            if snow:
+                wr = 112.0 - 38.0 * depth_k
+                wg = 188.0 - 52.0 * depth_k
+                wb = 228.0 - 32.0 * depth_k
+                rr, rg, rb = 236.0, 244.0, 250.0
+            else:
+                wr = 98.0 - 44.0 * depth_k
+                wg = 204.0 - 56.0 * depth_k
+                wb = 216.0 - 42.0 * depth_k
+                rr, rg, rb = 116.0, 174.0, 82.0
+
+            # Sunlit water crest line
+            crest = (ys >= wave_y[None, :]) & (ys < wave_y[None, :] + 1.8 * dp)
+            wr = np.where(crest, 212.0, wr)
+            wg = np.where(crest, 246.0, wg)
+            wb = np.where(crest, 252.0, wb)
+
+            alpha_w = np.where(in_water, (218.0 * edge[None, :]), np.where(in_rim, (240.0 * edge[None, :]), 0.0))
+            cr_fin = np.where(in_water, wr, rr)
+            cg_fin = np.where(in_water, wg, rg)
+            cb_fin = np.where(in_water, wb, rb)
+
+            y0_slice = max(0, int(y_top - int(5 * dp)))
+            a_f = (alpha_w / 255.0)
+            buf[y0_slice:H, :, 0] = np.clip(cb_fin * a_f, 0, 255).astype(np.uint8)
+            buf[y0_slice:H, :, 1] = np.clip(cg_fin * a_f, 0, 255).astype(np.uint8)
+            buf[y0_slice:H, :, 2] = np.clip(cr_fin * a_f, 0, 255).astype(np.uint8)
+            buf[y0_slice:H, :, 3] = np.clip(alpha_w, 0, 255).astype(np.uint8)
+
+        # Draw decorative lily pads along water surface
+        for u_pad, has_bloom in ((0.16, False), (0.48, True), (0.81, False)):
+            cx = int(round(self.left_pad + u_pad * self.band_w + math.sin(self.sway_t * 1.4 + u_pad * 5.0) * 2.0 * dp))
+            cy = int(round(y_top + pond_h * 0.30))
+            rx, ry = max(5, int(10 * dp)), max(2, int(3.5 * dp))
+            for oy in range(-ry, ry + 1):
+                ty = cy + oy
+                if ty < 0 or ty >= H:
+                    continue
+                for ox in range(-rx, rx + 1):
+                    tx = cx + ox
+                    if tx < 0 or tx >= W:
+                        continue
+                    if ox > 2 and abs(oy) < 2:
+                        continue  # cute notched lily pad!
+                    d2 = (ox * ox) / max(1.0, rx * rx) + (oy * oy) / max(1.0, ry * ry)
+                    if d2 <= 1.0:
+                        col = (74, 46, 30) if d2 > 0.72 else (92, 174, 86)
+                        buf[ty, tx, 0] = col[2]
+                        buf[ty, tx, 1] = col[1]
+                        buf[ty, tx, 2] = col[0]
+                        buf[ty, tx, 3] = 248
+            if has_bloom:
+                # Tiny pink lotus blossom on pad
+                bx, by = cx, cy - max(2, int(3 * dp))
+                for oy in range(-3, 3):
+                    for ox in range(-4, 5):
+                        tx, ty = bx + ox, by + oy
+                        if 0 <= tx < W and 0 <= ty < H and (ox * ox / 16.0 + oy * oy / 9.0) <= 1.0:
+                            buf[ty, tx, 0] = 186
+                            buf[ty, tx, 1] = 148
+                            buf[ty, tx, 2] = 248
+                            buf[ty, tx, 3] = 250
+
+        # Draw swimming colorful small fish!
+        fish_pal = (
+            ((246, 114, 52), (250, 200, 74)),   # Coral goldfish
+            ((74, 174, 232), (186, 236, 255)),  # Azure killifish
+            ((248, 212, 74), (255, 246, 198)),  # Lemon tetra
+            ((248, 244, 238), (232, 62, 58)),   # Red-white koi
+        )
+        for f in g.fishes:
+            if f.caught > 0.0:
+                continue
+            cx = self.left_pad + f.u * self.band_w
+            cy = y_top + 4.0 * dp + f.depth * max(4.0, (pond_h - 8.0 * dp))
+            if cx < 8 * dp or cx > W - 8 * dp:
+                continue
+            c_body, c_fin = fish_pal[f.kind % len(fish_pal)]
+            body_l = max(4.0, 6.2 * dp)
+            body_h = max(2.0, 2.8 * dp)
+            wag = math.sin(self.sway_t * (16.0 if f.scared > 0 else 9.0) + f.phase) * 2.0 * dp
+
+            # Body oval with dark outline
+            bx0, bx1 = int(cx - body_l), int(cx + body_l)
+            by0, by1 = int(cy - body_h - 1), int(cy + body_h + 1)
+            for ty in range(max(0, by0), min(H, by1 + 1)):
+                for tx in range(max(0, bx0), min(W, bx1 + 1)):
+                    ox, oy = tx - cx, ty - cy
+                    d_in = (ox * ox) / max(1.0, body_l * body_l) + (oy * oy) / max(1.0, body_h * body_h)
+                    d_out = (ox * ox) / max(1.0, (body_l + 1.2) ** 2) + (oy * oy) / max(1.0, (body_h + 1.2) ** 2)
+                    if d_in <= 1.0:
+                        # Subtle belly pattern for koi/goldfish
+                        cr, cg, cb = c_fin if (f.kind == 3 and ox * f.dir > 0) else c_body
+                        buf[ty, tx, 0] = cb
+                        buf[ty, tx, 1] = cg
+                        buf[ty, tx, 2] = cr
+                        buf[ty, tx, 3] = 245
+                    elif d_out <= 1.0:
+                        buf[ty, tx, 0] = 30
+                        buf[ty, tx, 1] = 46
+                        buf[ty, tx, 2] = 74
+                        buf[ty, tx, 3] = 230
+
+            # Swishing triangle tail trailing behind fish direction
+            t_x = int(round(cx - f.dir * (body_l + 2.5 * dp)))
+            t_y = int(round(cy + wag))
+            for oy in range(-int(body_h + 1), int(body_h + 2)):
+                for ox in range(-2, 3):
+                    tx, ty = t_x + ox, t_y + oy
+                    if 0 <= tx < W and 0 <= ty < H:
+                        buf[ty, tx, 0] = c_fin[2]
+                        buf[ty, tx, 1] = c_fin[1]
+                        buf[ty, tx, 2] = c_fin[0]
+                        buf[ty, tx, 3] = 235
+
+            # Tiny eye dot near head
+            ex = int(round(cx + f.dir * (body_l * 0.52)))
+            ey = int(round(cy - body_h * 0.2))
+            if 0 <= ex < W and 0 <= ey < H:
+                buf[ey, ex, 0] = 25
+                buf[ey, ex, 1] = 25
+                buf[ey, ex, 2] = 25
+                buf[ey, ex, 3] = 255
+
+        # Draw expanding white water ripples (perspective oval rings)
+        for rp in g.ripples:
+            a = int(195 * min(1.0, rp.life / max(0.01, rp.max_life)))
+            if a <= 10:
+                continue
+            rx = max(2.0, rp.r)
+            ry = max(1.0, rp.r * 0.34)
+            steps = max(16, int(rx * 3.5))
+            for k in range(steps):
+                ang = 2.0 * math.pi * k / steps
+                tx = int(round(rp.x + math.cos(ang) * rx))
+                ty = int(round(rp.y + math.sin(ang) * ry))
+                if 0 <= tx < W and y_top <= ty < H:
+                    buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * (1 - a / 255.0) + 248 * (a / 255.0)))
+                    buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * (1 - a / 255.0) + 252 * (a / 255.0)))
+                    buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * (1 - a / 255.0) + 236 * (a / 255.0)))
+                    buf[ty, tx, 3] = max(buf[ty, tx, 3], a)
 
     def spawn_splash(self, x: float, y: float, n: int):
         for _ in range(n):
@@ -774,7 +1045,8 @@ class GardenManager:
                      christmas_tree: bool, snow_enabled: bool, dt: float,
                      job: int, job_plant: int, cat_frame: int, cat_x: float,
                      spout_dx: int, spout_up: int,
-                     cat_on_sill: bool = False, cat_moving: bool = False) -> bytes:
+                     cat_on_sill: bool = False, cat_moving: bool = False,
+                     pond_mode: bool = False) -> bytes:
         self.sway_t += dt
         self.tree_t += dt
         dp = dpi / 96.0
@@ -783,7 +1055,13 @@ class GardenManager:
         # Canvas is premultiplied BGRA
         buf = np.empty((H, W, 4), dtype=np.uint8)
         cat_lx = (cat_x - self.g_x0) if cat_on_sill else None
-        self._draw_dynamic_grass(buf, W, H, dpi, lawn, snow_enabled, dt, cat_lx, cat_moving)
+        if pond_mode:
+            w_dip = int(W * 96 / max(1, dpi))
+            self.ensure_pond_fish(g, w_dip)
+            self.advance_pond(g, dt, W, H, dpi, lawn, job, job_plant, cat_frame, cat_lx, cat_moving)
+            self._draw_pond(buf, g, W, H, dpi, lawn, snow_enabled)
+        else:
+            self._draw_dynamic_grass(buf, W, H, dpi, lawn, snow_enabled, dt, cat_lx, cat_moving)
 
         # 1) Christmas Tree sitting on the right side of the sill (before buttons)
         if christmas_tree and self.assets.scaled_tree:
@@ -794,29 +1072,30 @@ class GardenManager:
             ty = H - bottom_inset - th + int(2 * dp)
             self._blit_rgba_over_bgra(buf, tree_rgba, tx, ty, shine=0.0)
 
-        # 2) Plants / wheat / fruit trees with gentle wind sway (+ harvest shake!)
-        bottom = H - bottom_inset
-        for pi, p in enumerate(g.plants):
-            idx = p.sp * 3 + p.stage
-            if idx < 0 or idx >= len(self.assets.scaled_plants):
-                idx = 0
-            healthy, wilted = self.assets.scaled_plants[idx]
-            bm = wilted if p.water < 0.15 else healthy
-            if bm.shape[0] <= 0 or bm.shape[1] <= 0:
-                continue
-            if p.pop > 0.02:
-                s = 1.0 + 0.13 * p.pop
-                nw = max(1, int(round(bm.shape[1] * s)))
-                nh = max(1, int(round(bm.shape[0] * s)))
-                bm = np.array(Image.fromarray(bm).resize((nw, nh), Image.Resampling.BILINEAR), dtype=np.uint8)
+        # 2) Plants / wheat / fruit trees (hidden in pond mode so pond stays clear for fishing!)
+        if not pond_mode:
+            bottom = H - bottom_inset
+            for pi, p in enumerate(g.plants):
+                idx = p.sp * 3 + p.stage
+                if idx < 0 or idx >= len(self.assets.scaled_plants):
+                    idx = 0
+                healthy, wilted = self.assets.scaled_plants[idx]
+                bm = wilted if p.water < 0.15 else healthy
+                if bm.shape[0] <= 0 or bm.shape[1] <= 0:
+                    continue
+                if p.pop > 0.02:
+                    s = 1.0 + 0.13 * p.pop
+                    nw = max(1, int(round(bm.shape[1] * s)))
+                    nh = max(1, int(round(bm.shape[0] * s)))
+                    bm = np.array(Image.fromarray(bm).resize((nw, nh), Image.Resampling.BILINEAR), dtype=np.uint8)
 
-            cx = self.left_pad + int(p.u * self.band_w)
-            dx = cx - bm.shape[1] // 2
-            dy = bottom - bm.shape[0] + int(p.y_jit)
-            phase = p.u * 5.4 + p.sp * 2.3
-            shaking = 1.0 if (job == 6 and job_plant == pi) else 0.0
-            shine = max(p.wet * 0.55, (0.14 + 0.08 * math.sin(self.sway_t * 4.0 + phase)) if p.fert > 0.0 else 0.0)
-            self._blit_plant_sway(buf, bm, dx, dy, phase, shine, dp, shake=shaking)
+                cx = self.left_pad + int(p.u * self.band_w)
+                dx = cx - bm.shape[1] // 2
+                dy = bottom - bm.shape[0] + int(p.y_jit)
+                phase = p.u * 5.4 + p.sp * 2.3
+                shaking = 1.0 if (job == 6 and job_plant == pi) else 0.0
+                shine = max(p.wet * 0.55, (0.14 + 0.08 * math.sin(self.sway_t * 4.0 + phase)) if p.fert > 0.0 else 0.0)
+                self._blit_plant_sway(buf, bm, dx, dy, phase, shine, dp, shake=shaking)
 
         # 3) Falling snow particles
         self.update_snow(dt, W, H, dpi, snow_enabled)
@@ -827,9 +1106,10 @@ class GardenManager:
         self.update_bits(dt, H, bottom_inset, job, job_plant, cat_frame, cat_x, spout_dx, spout_up, g)
         if self.bits:
             self._draw_bits(buf, W, H)
-        self.update_harvest_drops(dt, H, bottom_inset, dp, job, job_plant, cat_frame, g)
-        if self.harvest_drops:
-            self._draw_harvest_drops(buf, W, H)
+        if not pond_mode:
+            self.update_harvest_drops(dt, H, bottom_inset, dp, job, job_plant, cat_frame, g)
+            if self.harvest_drops:
+                self._draw_harvest_drops(buf, W, H)
 
         return buf.tobytes()
 

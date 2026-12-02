@@ -869,3 +869,109 @@ def draw_hiss_cat_base(frame_idx: int) -> Image.Image:
         eye_anger=eye_anger,
     )
     return _fin(im, w, h)
+
+
+def draw_splash_cat_base(frame_idx: int) -> Image.Image:
+    """6-frame chibi cat paddling & splashing happily in the shallow pond."""
+    w, h = 238, 232
+    im, d = _new(w, h)
+    # Alternating playful front-paw paddle splashes + delighted happy bounce
+    pat_l = [0.25, 1.00, 0.35, 0.15, 0.90, 0.20][frame_idx]
+    pat_r = [0.85, 0.20, 0.95, 1.00, 0.25, 0.85][frame_idx]
+    bob = [0.0, -5.0, -2.0, -6.0, -3.0, 0.0][frame_idx]
+    wag = [0, 7, -5, 9, -6, 2][frame_idx]
+    ground_y = 222
+
+    # Excited wagging tail
+    _poly(d, _catmull_rom([(146, 198), (182, 196), (206, 168 + wag), (198, 146 + wag), (184, 156 + wag), (174, 182), (148, 188)], 6), FUR, width=4.8)
+    _ellipse(d, 88, ground_y - 6, 16, 9, FUR, width=4.8)
+    _ellipse(d, 144, ground_y - 6, 16, 9, FUR, width=4.8)
+    _poly(d, _catmull_rom([(72, 208), (70, 164), (84, 136 + bob), (144, 136 + bob), (156, 168), (150, 212), (112, 216)], 7), FUR, width=4.8)
+    _draw_chibi_sweater(d, 114, 162 + bob * 0.6, w_sw=96, h_sw=52)
+
+    _draw_chibi_head_hat(
+        d, 114, 96 + bob,
+        ear_droop=0.04,
+        eye_mode="happy" if frame_idx in (1, 3, 4) else "excited",
+        mouth_mode="o" if frame_idx in (1, 2, 3, 4) else "smile",
+        mouth_scale=0.68,
+        hat_tilt=0.04 * (pat_l - pat_r),
+        front_facing=True,
+    )
+
+    # Raised splashing front paws with visible cream toe-beans
+    for px_base, lift in ((88, pat_l), (140, pat_r)):
+        py = ground_y - 16 - 24.0 * lift
+        _poly(d, _catmull_rom([
+            (px_base - 11, 168 + bob * 0.5),
+            (px_base - 13 - 2 * lift, py + 2),
+            (px_base, py + 9),
+            (px_base + 13 + 2 * lift, py + 2),
+            (px_base + 11, 168 + bob * 0.5),
+        ], 5), FUR, width=4.6)
+        _draw_paw_beans(d, px_base, py + 1, s=0.92)
+    return _fin(im, w, h)
+
+
+def _draw_held_koi(d, fx: float, fy: float, angle_rad: float):
+    """Draw a bright coral-gold wriggling pond fish held by the cat (protected from breed recolor)."""
+    FISH_CORAL = (246, 114, 52, 255)
+    FISH_GOLD = (250, 198, 72, 255)
+    body = _catmull_rom([
+        (fx - 20, fy), (fx - 8, fy - 12), (fx + 10, fy - 10),
+        (fx + 22, fy), (fx + 10, fy + 11), (fx - 8, fy + 12),
+    ], 6)
+    tail = [
+        (fx + 18, fy), (fx + 33, fy - 11), (fx + 29, fy), (fx + 33, fy + 11),
+    ]
+    dorsal = _catmull_rom([(fx - 4, fy - 10), (fx + 6, fy - 19), (fx + 14, fy - 9)], 4)
+    _poly(d, _rot_pts(tail, fx, fy, angle_rad), FISH_GOLD, width=3.8)
+    _poly(d, _rot_pts(dorsal, fx, fy, angle_rad), FISH_GOLD, width=3.4)
+    _poly(d, _rot_pts(body, fx, fy, angle_rad), FISH_CORAL, width=4.2)
+    # Crisp eye + warm gold cheek gill mark inside fish
+    ex, ey = _rot_pts([(fx - 10, fy - 2)], fx, fy, angle_rad)[0]
+    _ellipse(d, ex, ey, 3.8, 3.8, SCLERA, outline=OUTLINE, width=1.8)
+    _ellipse(d, ex - 0.5, ey, 1.8, 1.8, PUPIL, outline=None, width=0)
+
+
+def draw_fish_cat_base(frame_idx: int) -> Image.Image:
+    """6-frame chibi pond fishing animation: crouch stalk -> scoop paw -> proudly catch coral-gold fish!"""
+    w, h = 258, 236
+    im, d = _new(w, h)
+    ground_y = 228
+    # 0 stalk crouch, 1 scoop forward, 2..5 proudly lift wriggling koi fish up!
+    crouch = [12.0, 5.0, -4.0, -7.0, -4.0, -2.0][frame_idx]
+    scoop = [0.1, 0.95, 0.5, 0.35, 0.45, 0.30][frame_idx]
+    wag = [0, 6, 10, -6, 8, -4][frame_idx]
+    has_fish = frame_idx >= 2
+
+    _poly(d, _catmull_rom([(62, 202), (38, 198), (22, 168 + wag), (36, 148 + wag), (48, 158 + wag), (48, 184), (72, 192)], 6), FUR, width=4.8)
+    _ellipse(d, 86, ground_y - 7, 17, 10, FUR, width=4.8)
+    _ellipse(d, 134, ground_y - 7, 17, 10, FUR, width=4.8)
+    _poly(d, _catmull_rom([(68, 210), (66, 166), (80, 138 + crouch * 0.4), (144, 138 + crouch * 0.4), (154, 168), (148, 212), (110, 216)], 7), FUR, width=4.8)
+    _draw_chibi_sweater(d, 111, 166 + crouch * 0.35, w_sw=96, h_sw=54)
+
+    # Reaching/catching arm in mint sleeve
+    arm_y = 172 + crouch * 0.4 - 20.0 * scoop
+    _poly(d, _catmull_rom([(136, 150 + crouch * 0.3), (160, arm_y - 4), (162, arm_y + 14), (136, 172 + crouch * 0.3)], 6), SWEATER, width=4.2)
+
+    if has_fish:
+        wiggle = [-0.25, 0.18, -0.22, 0.15][frame_idx - 2]
+        _draw_held_koi(d, 194, arm_y - 6, wiggle)
+
+    # Paw gripping/scooping
+    _ellipse(d, 166, arm_y + 2, 12, 10, FUR, width=4.5)
+    _draw_paw_beans(d, 166, arm_y + 2, s=0.85)
+
+    eye_mode = "excited" if frame_idx in (0, 1) else "happy"
+    mouth_mode = "o" if frame_idx in (1, 2, 3, 4) else "smile"
+    _draw_chibi_head_hat(
+        d, 112 + (5 if frame_idx == 1 else 0), 96 + crouch * 0.5,
+        ear_droop=0.06 if frame_idx == 0 else 0.0,
+        eye_mode=eye_mode,
+        mouth_mode=mouth_mode,
+        mouth_scale=0.72,
+        hat_tilt=0.06 if frame_idx in (0, 1) else -0.04,
+        front_facing=False,
+    )
+    return _fin(im, w, h)

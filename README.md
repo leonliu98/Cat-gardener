@@ -12,7 +12,9 @@
 
 - **7 种可选猫咪与丰富真实猫咪习性动作（统一手绘粗描边卡通画风）**
   - 小黑猫、暹罗猫、三花猫、橘猫、奶牛猫、英短蓝猫、布偶猫
-  - 共 **29 组动画动作**：除漫步、爬窗、照料、**浇水与抱袋施肥**、小憩大睡与抚摸互动外，还包含符合真实猫咪习性的**揣手面包（含慢眨眼）、踩奶踏踏、后脚挠耳朵、窗边盯飞虫咯咯叫、晒太阳翻肚皮、伸懒腰、舔爪洗脸、扑抓玩耍、张嘴打哈欠**，以及成熟作物时的**伸爪摇树收获果实**动作；所有动作统一软萌大头圆帽透耳 Q 版画风与身形比例
+  - 共 **31 组动画动作**：除漫步、爬窗、照料、**浇水与抱袋施肥**、小憩大睡与抚摸互动外，还包含符合真实猫咪习性的**揣手面包（含慢眨眼）、踩奶踏踏、后脚挠耳朵、窗边盯飞虫咯咯叫、晒太阳翻肚皮、伸懒腰、舔爪洗脸、扑抓玩耍、张嘴打哈欠**、**摇树收获果实**，以及小池塘专属的**踩水戏水、扑爪抓鱼炫耀**动作；所有动作统一软萌大头圆帽透耳 Q 版画风与身形比例
+- **窗台花田 / 鱼儿小池塘 一键切换**
+  - 可将窗口花田切换为清澈的**荷叶小池塘**：塘中游弋金鱼、蓝青鳉、柠檬鱼与丹顶锦鲤，水波随微风摇曳、触碰激起涟漪，猫咪会踩进浅水扑腾戏水，或蹲伏盯鱼后一把捞出珊瑚色金鱼炫耀！
 - **猫咪切换互哈演出（参考 KuroCat 换班互动节奏）**
   - 切换猫咪时，新猫从侧边登场与原猫上演「对峙 → 亮爪拍击 → 弓背炸毛互哈（含漫画气泡）→ 突进驱离 → 收背接管窗台」的连续互动动画
 - **圣诞节日彩蛋与换装**
@@ -43,13 +45,17 @@ python main.py
 pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
 ```
 
-### Android 手机端（屏幕悬浮桌宠 + 互动花园）
+### Android 手机端（四边环绕悬浮桌宠 + 花田/池塘）
 
-- 原生 Kotlin 工程位于 [`android/`](./android)，直接复用仓库共享的 7×29 组猫咪与 12 种作物素材（排除 `base_cat` 模板以精简体积）。
+- 原生 Kotlin 工程位于 [`android/`](./android)，直接复用仓库共享的 7×31 组猫咪与 12 种作物素材（排除 `base_cat` 模板以精简体积）。
 - 支持两种玩法：
-  1. **全屏悬浮小猫（需悬浮窗权限 `SYSTEM_ALERT_WINDOW`）**：小猫与动态草坪常驻手机屏幕底部或顶部，点击小猫可抚摸、拖拽拎起后松手会重力下落并贴屏幕边缘爬回；非猫咪区域点击完全穿透，不影响正常刷其他 App。
-  2. **App 内免权限试玩台**：打开应用即可直接在奶油纸质模拟窗台上摸猫、喂肥、摇果树和切换猫种观看互哈对决。
+  1. **手机四边全能悬浮（需悬浮窗权限 `SYSTEM_ALERT_WINDOW`）**：支持独立勾选或一键全开**底部边 / 顶部边 / 左侧边 / 右侧边**，每一边均可自由切换「**窗台花田种菜**」或「**鱼儿小池塘抓鱼戏水**」，小猫会在已开启的四条边之间巡逻；非猫咪区域点击完全穿透，不影响正常刷其他 App。
+  2. **App 内免权限试玩台**：打开应用即可直接在奶油纸质模拟窗台上摸猫、喂肥、摇果树、抓鱼戏水，预览四边布局与切换猫种观看互哈对决。
 - 已配置 GitHub Actions 自动构建（[`.github/workflows/android-build.yml`](./.github/workflows/android-build.yml)），每次推送会自动运行单元测试并打包可直装的 `CatGardener-Android.apk` 发布至 [Releases](https://github.com/leonliu98/Cat-gardener/releases/tag/android-latest)。
+
+### Steam 风格宣发物料与宣传视频
+
+- 商店胶囊图、7 张 `1920×1080` 高清长廊截图以及 `1080p @ 60fps` 配乐配音完整宣传片保存在 [`promo/steam/`](./promo/steam)（包含 [`小猫园丁_Steam宣传片_1080p60.mp4`](./promo/steam/%E5%B0%8F%E7%8C%AB%E5%9B%AD%E4%B8%81_Steam%E5%AE%A3%E4%BC%A0%E7%89%87_1080p60.mp4)）。
 
 ---
 
@@ -57,9 +63,11 @@ pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "asset
 
 ### Features
 
-- **7 Cat Breeds & 28 Habit-Driven Animations in Unified 2D Line Art**
+- **7 Cat Breeds & 31 Habit-Driven Animations in Unified 2D Line Art**
   - Black Cat, Siamese, Calico, Orange Tabby, Tuxedo (Cow), British Shorthair Blue, and Ragdoll
-  - Features **29 cat animations** inspired by authentic feline habits with unified chibi proportions & art style: strolling, window climbing, watering, **pouch fertilizing**, napping, **cat-loafing with slow blinks, paw kneading ("making biscuits"), hind-leg ear scratching, window birdwatching chatter ("ekekek"), sunbathing belly rolls, stretching, paw-licking grooming, playful pouncing, big yawns**, plus **branch-shaking fruit harvesting**
+  - Features **31 cat animations** inspired by authentic feline habits with unified chibi proportions & art style: strolling, window climbing, watering, **pouch fertilizing**, napping, **cat-loafing with slow blinks, paw kneading ("making biscuits"), hind-leg ear scratching, window birdwatching chatter ("ekekek"), sunbathing belly rolls, stretching, paw-licking grooming, playful pouncing, big yawns**, **branch-shaking fruit harvesting**, plus **pond water splashing & koi catching**
+- **Switchable Flower Garden / Lotus Fish Pond Mode**
+  - Toggle between lush crop windowsills and a rippling **Lotus Fish Pond** with swimming goldfish, azure killifish, lemon tetra, and scarlet koi — watch your cat splash water droplets or pounce to scoop up a wriggling fish!
 - **KuroCat-Inspired Swap Hissing Animation**
   - Switching breeds triggers a multi-beat handover duel: approaching stroll, paw swat, arched-back bristling & mutual hissing with comic speech bubbles, forward lunge retreat, and smooth takeover
 - **Christmas Outfits & Seasonal Easter Eggs**
@@ -88,13 +96,15 @@ Build a standalone `.exe`:
 pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
 ```
 
-### Android Edition (Overlay Pet + Sandbox)
+### Android Edition (4-Edge Overlay Pet + Sandbox)
 
-- Native Kotlin project in [`android/`](./android), sharing all `cats/`, `plants/`, and `christmas/` sprite sheets from the repository (excluding `base_cat/` raw templates).
-- Supports two play modes:
-  1. **System-wide Overlay Cat (`SYSTEM_ALERT_WINDOW`)**: Floats the animated cat and interactive crushable grass strip along the bottom or top of your phone screen over other apps with pass-through touches, pet/drag/drop-and-climb-back physics, fertilizing, and harvests.
-  2. **Instant In-App Sandbox**: Try petting, dragging, fertilizing, fruit harvesting, and breed-swap hissing duels immediately inside the cream-paper console window.
+- Native Kotlin project in [`android/`](./android), sharing all `cats/` (7×31 animations), `plants/`, and `christmas/` sprite sheets from the repository.
+- Features multi-select **4-edge screen support** (Bottom, Top, Left, Right — toggle any combination or enable all 4 sides!) where every edge can host either the interactive crop garden or the **Lotus Fish Pond**, with cats patrolling across borders and zero touch interference with underlying apps, plus an instant in-app interactive sandbox.
 - Automated GitHub Actions workflow ([`.github/workflows/android-build.yml`](./.github/workflows/android-build.yml)) runs unit tests (`testDebugUnitTest`), builds `CatGardener-Android.apk` (`assembleDebug`), and publishes it to [Releases](https://github.com/leonliu98/Cat-gardener/releases/tag/android-latest).
+
+### Steam Store Promo Kit & Launch Trailer
+
+- Steam store capsules, 7× `1920×1080` store screenshots, and the scored `1080p @ 60fps` Launch Trailer (`小猫园丁_Steam宣传片_1080p60.mp4`) are included in [`promo/steam/`](./promo/steam).
 
 ---
 

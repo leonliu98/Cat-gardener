@@ -42,6 +42,8 @@ jobs:
           test -f "$APK"
           ls -lh "$APK"
           unzip -l "$APK" | grep -q "assets/cats/black/normal/fertilize/f01.png"
+          unzip -l "$APK" | grep -q "assets/cats/black/normal/fish/f03.png"
+          unzip -l "$APK" | grep -q "assets/cats/black/normal/splash/f02.png"
           unzip -l "$APK" | grep -q "assets/plants/p36.png"
           if unzip -l "$APK" | grep -q "assets/base_cat/"; then
             echo "ERROR: assets/base_cat should not be bundled in APK!"

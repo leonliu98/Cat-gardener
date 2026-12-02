@@ -1,6 +1,7 @@
 package com.catgardener.app.engine
 
 import com.catgardener.app.model.CatActions
+import com.catgardener.app.model.ScreenEdge
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -38,6 +39,10 @@ class CatSimulation(
     var edgeX1 = 360f
     var floorY = 600f
     var screenW = 400f
+    var activeEdge: ScreenEdge = ScreenEdge.BOTTOM
+    var activeGarden: GardenSimulation = garden
+    var pondMode = false
+    var edgeHopBudget = 2
 
     // Drag & gravity / wall climb
     var dragging = false
@@ -264,16 +269,71 @@ class CatSimulation(
             enterState("idle")
         }
 
-        // Gardener AI (watering, harvesting, pouch fertilizing, tending)
-        if (garden.plants.isNotEmpty()) {
+        // Gardener or Pond Fishing/Splashing AI
+        if (pondMode) {
+            val gPond = activeGarden
             if (job == 0 && nowMs >= nextJobMs && state in setOf("idle", "crawl")) {
-                val th = garden.thirstiestPlant()
+                val fi = gPond.catchableFish()
+                if (fi >= 0 && rng.nextInt(100) < 60) {
+                    job = 9
+                    jobPlant = fi
+                } else if (gPond.fishes.isNotEmpty()) {
+                    job = 11
+                    jobPlant = rng.nextInt(gPond.fishes.size)
+                }
+            }
+            if (job in intArrayOf(9, 11) && jobPlant in gPond.fishes.indices) {
+                val fx = gPond.fishWorldX(jobPlant, x)
+                val goal = (fx - if (job == 9) 22f * density else 0f).coerceIn(edgeX0, edgeX1)
+                val d = goal - x
+                if (abs(d) > 6f * density) {
+                    if (state != "crawl") enterState("crawl")
+                    dir = if (d > 0f) 1 else -1
+                    x = (x + dir * 56f * density * dt).coerceIn(edgeX0, edgeX1)
+                } else {
+                    if (job == 9) {
+                        dir = if (fx >= x) 1 else -1
+                        enterState("fish")
+                        jobEndMs = nowMs + 1050L
+                        job = 10
+                    } else {
+                        enterState("splash")
+                        jobEndMs = nowMs + 840L
+                        job = 12
+                    }
+                }
+                return
+            } else if (job in intArrayOf(10, 12) && nowMs >= jobEndMs) {
+                if (jobPlant in gPond.fishes.indices) {
+                    val f = gPond.fishes[jobPlant]
+                    gPond.pondSplashX = gPond.fishWorldX(jobPlant, x)
+                    if (job == 10) {
+                        f.caught = 1.6f
+                        for (other in gPond.fishes) other.scared = max(other.scared, 1.4f)
+                    } else {
+                        f.scared = max(f.scared, 1.1f)
+                    }
+                }
+                job = 0
+                jobPlant = -1
+                edgeHopBudget--
+                enterState("idle")
+                nextJobMs = nowMs + if (nowMs < rushUntilMs) rng.nextLong(800, 1600) else rng.nextLong(2200, 4800)
+                nextIdleActMs = nowMs + rng.nextLong(2600, 5600)
+                return
+            } else if (job in intArrayOf(10, 12)) {
+                return
+            }
+        } else if (activeGarden.plants.isNotEmpty()) {
+            val gCur = activeGarden
+            if (job == 0 && nowMs >= nextJobMs && state in setOf("idle", "crawl")) {
+                val th = gCur.thirstiestPlant()
                 if (th >= 0) {
                     job = 1
                     jobPlant = th
                 } else {
-                    val fr = garden.ripeFruitPlant(nowMs)
-                    val fe = garden.fertilizablePlant()
+                    val fr = gCur.ripeFruitPlant(nowMs)
+                    val fe = gCur.fertilizablePlant()
                     when {
                         fr >= 0 && rng.nextInt(100) < 34 -> {
                             job = 5
@@ -285,14 +345,14 @@ class CatSimulation(
                         }
                         rng.nextInt(100) < 16 -> {
                             job = 3
-                            jobPlant = rng.nextInt(garden.plants.size)
+                            jobPlant = rng.nextInt(gCur.plants.size)
                         }
                     }
                 }
             }
 
-            if (job in intArrayOf(1, 3, 5, 7) && jobPlant in garden.plants.indices) {
-                val px = garden.plantWorldX(jobPlant, x)
+            if (job in intArrayOf(1, 3, 5, 7) && jobPlant in gCur.plants.indices) {
+                val px = gCur.plantWorldX(jobPlant, x)
                 val goal = when (job) {
                     1 -> px - waterStandDx
                     5 -> px - 24f * density
@@ -333,14 +393,14 @@ class CatSimulation(
                 }
                 return
             } else if (job in intArrayOf(2, 4, 6, 8) && nowMs >= jobEndMs) {
-                if (jobPlant in garden.plants.indices) {
-                    val p = garden.plants[jobPlant]
+                if (jobPlant in gCur.plants.indices) {
+                    val p = gCur.plants[jobPlant]
                     when (job) {
                         2 -> {
                             p.water = 1f
                             p.pop = 1f
                             p.wet = 1f
-                            garden.splashPlantIdx = jobPlant
+                            gCur.splashPlantIdx = jobPlant
                         }
                         6 -> {
                             p.harvestedAtMs = nowMs
@@ -348,19 +408,20 @@ class CatSimulation(
                             p.wet = 0.85f
                             p.stage = 1
                             p.grow = 0f
-                            garden.harvestBurstPlantIdx = jobPlant
+                            gCur.harvestBurstPlantIdx = jobPlant
                         }
                         8 -> {
                             p.fert = 45f
                             p.pop = 1f
                             p.wet = max(p.wet, 0.7f)
-                            garden.fertBurstPlantIdx = jobPlant
+                            gCur.fertBurstPlantIdx = jobPlant
                         }
                     }
                 }
                 val wasHarvest = (job == 6)
                 job = 0
                 jobPlant = -1
+                edgeHopBudget--
                 if (wasHarvest && rng.nextInt(10) < 4) {
                     enterState("knead")
                     kneadUntilMs = nowMs + rng.nextLong(2200, 3600)

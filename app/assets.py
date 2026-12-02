@@ -45,6 +45,8 @@ ACTION_DEFS = {
     "roll":   {"frames": 6,  "frame_ms": 175, "anchor": 0, "loop": False},
     "harvest":{"frames": 6,  "frame_ms": 145, "anchor": 0, "loop": False},
     "fertilize":{"frames": 6, "frame_ms": 210, "anchor": 0, "loop": False},
+    "splash": {"frames": 6,  "frame_ms": 135, "anchor": 0, "loop": False},
+    "fish":   {"frames": 6,  "frame_ms": 175, "anchor": 0, "loop": False},
 }
 
 HAT_SPEC = 130.0  # matches compact 0.65x packed sprites in assets/cats
@@ -166,7 +168,7 @@ class CatSpriteSet:
                 bmps.append(Bitmap(np.array(sim)))
             self.actions[act] = bmps
 
-        for act in ("crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play", "yawn", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest", "fertilize"):
+        for act in ("crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play", "yawn", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest", "fertilize", "splash", "fish"):
             self.flipped[act] = [b.flip_h() for b in self.actions[act]]
 
         self.ledge_w = max((b.w for b in self.actions["ledge"]), default=0)
