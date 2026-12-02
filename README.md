@@ -1,8 +1,14 @@
-# 窗口园丁 · 桌面宠物扩展版 (Window Gardener)
+# 小猫园丁 · Cat-gardener
 
 一只在 Windows 桌面与活动窗口标题栏上漫步、晒太阳、照料花草、还能在冬日伴着雪花与圣诞树陪你的 2D 桌面猫咪小组件。
 
-## 功能特性
+> **Cat-gardener (小猫园丁)** is a lightweight 2D Windows desktop pet & windowsill garden widget. Watch your cat stroll across active window title bars, nap in the sun, tend blooming plants, and celebrate winter with falling snow and a twinkling Christmas tree.
+
+---
+
+## 中文介绍
+
+### 功能特性
 
 - **7 种可选猫咪（统一手绘粗描边卡通画风）**
   - 小黑猫、暹罗猫、三花猫、橘猫、奶牛猫、英短蓝猫、布偶猫
@@ -13,13 +19,13 @@
   - 窗台右侧闪灯圣诞树彩蛋（带礼物盒装饰）与漫天飘落的白雪特效
 - **8 种窗台花草与原版动态草地**
   - 薄荷、雏菊、多肉、圣诞红、冬青、向日葵、郁金香、仙人掌（各含 3 个生长阶段与枯萎/浇水状态）
-  - 还原细腻锯齿苔藓与细密草叶质感，猫咪走过时爪下草叶会向两侧压倒并产生回弹波纹
+  - 保留细腻锯齿苔藓与细密草叶质感，猫咪走过时爪下草叶会向两侧压倒并产生回弹波纹
 - **实用桌面体验**
   - 支持 `30 / 45 / 60 / 120` FPS 刷新帧率自由切换（≥ 60 FPS 自动启用高精度定时器）
   - 支持开机自启动开关（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）
   - 奶油纸质分层设置面板 + 系统托盘菜单，适配多显示器与高 DPI 缩放
 
-## 本地运行与打包
+### 本地运行与打包
 
 环境要求：Windows 10/11 + Python 3.10+
 
@@ -31,19 +37,57 @@ python main.py
 打包为单文件绿色版 `.exe`：
 
 ```powershell
-pyinstaller --noconfirm --onefile --windowed --name "窗口园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
+pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
 ```
 
-## 开源许可 (License)
+---
 
-本项目基于 **[PolyForm Noncommercial License 1.0.0](./LICENSE)** 发布（仅限非商业用途）。
+## English Description
 
-- 官方条款：<https://polyformproject.org/licenses/noncommercial/1.0.0>
+### Features
+
+- **7 Cat Breeds in Unified 2D Cartoon Line Art**
+  - Black Cat, Siamese, Calico, Orange Tabby, Tuxedo (Cow), British Shorthair Blue, and Ragdoll
+- **KuroCat-Inspired Swap Hissing Animation**
+  - Switching breeds triggers a multi-beat handover duel: approaching stroll, paw swat, arched-back bristling & mutual hissing with comic speech bubbles, forward lunge retreat, and smooth takeover
+- **Christmas Outfits & Seasonal Easter Eggs**
+  - Optional Santa hat & red-and-white Christmas sweater with golden bell for every cat breed
+  - Twinkling Christmas tree with gift boxes on the windowsill, snow-dusted grass crest, and gently falling snowflakes
+- **8 Sill Plants & Interactive Dynamic Grass**
+  - Mint, Daisy, Succulent, Poinsettia, Holly, Sunflower, Tulip, and Cactus (3 growth stages each plus watering & wilting states)
+  - Delicate jagged moss & dense fine grass blades that bend outward, flatten beneath the cat's paws, and ripple back up as it walks
+- **Smooth Desktop Integration**
+  - Selectable refresh rates (`30 / 45 / 60 / 120` FPS with high-precision timer support at ≥ 60 FPS)
+  - One-click Windows startup toggle (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
+  - Cream-paper layered Settings Panel, system tray controls, multi-monitor & high-DPI support
+
+### Quick Start & Build (Windows 10/11)
+
+```powershell
+pip install pillow numpy psutil pyinstaller
+python main.py
+```
+
+Build a standalone `.exe`:
+
+```powershell
+pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
+```
+
+---
+
+## 开源许可 / License
+
+本项目基于 **[PolyForm Noncommercial License 1.0.0](./LICENSE)** 发布（仅限非商业用途）。  
+This project is licensed under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (noncommercial use only).
+
+- 官方条款 / Official text: <https://polyformproject.org/licenses/noncommercial/1.0.0>
 - 完整许可全文见仓库根目录 [`LICENSE`](./LICENSE)。
 
-### 上游致谢与第三方许可说明
+### 上游致谢与第三方许可 / Acknowledgements
 
-本项目在桌面窗台机制、部分基础素材与换猫互哈互动设计上参考了以下采用 **MIT License** 开源的项目：
+本项目在桌面窗台机制、部分基础素材与换猫互哈互动设计上参考了以下采用 **MIT License** 开源的项目：  
+Inspired by the mechanics, base sprites, and swap-handover design of these **MIT-licensed** open-source projects:
 
 - [buyicxp/window-gardener](https://github.com/buyicxp/window-gardener)（MIT License）
 - [qianyiai/KuroCat](https://github.com/qianyiai/KuroCat)（MIT License）

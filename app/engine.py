@@ -1385,7 +1385,7 @@ class WindowGardenerEngine:
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP
         nid.uCallbackMessage = WM_TRAYICON
         nid.hIcon = self.hicon
-        nid.szTip = "窗口园丁 · 圣诞冬日版（Ctrl+Alt+P 暂停 / Ctrl+Alt+Q 退出）"
+        nid.szTip = "小猫园丁 · 圣诞冬日版（Ctrl+Alt+P 暂停 / Ctrl+Alt+Q 退出）"
         if shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
             self.tray_added = True
 

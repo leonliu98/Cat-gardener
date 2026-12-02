@@ -6,7 +6,7 @@ import winreg
 from dataclasses import dataclass
 
 APP_NAME = "WindowGardener"
-APP_DIR_NAME = "窗口园丁"
+APP_DIR_NAME = "小猫园丁"
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 BREED_LIST = [

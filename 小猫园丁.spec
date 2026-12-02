@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='窗口园丁',
+    name='小猫园丁',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

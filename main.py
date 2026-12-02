@@ -1,4 +1,4 @@
-"""Entry point for Window Gardener (窗口园丁)."""
+"""Entry point for 小猫园丁 (Cat-gardener)."""
 import sys
 from app.engine import WindowGardenerEngine
 

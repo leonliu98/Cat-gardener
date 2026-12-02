@@ -174,7 +174,7 @@ class SettingsPanel:
         f_pill_b = _load_font(D(12) * S, bold=True)
         f_small = _load_font(D(11) * S, bold=False)
 
-        d.text((D(18) * S, D(16) * S), "窗口园丁 · 温暖设置", fill=C_INK, font=f_title)
+        d.text((D(18) * S, D(16) * S), "小猫园丁 · 温暖设置", fill=C_INK, font=f_title)
 
         # Tiny sprout icon on header right
         scx, scy = (W - D(28)) * S, D(25) * S
