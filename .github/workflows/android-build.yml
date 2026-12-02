@@ -1,0 +1,75 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android/**'
+      - 'assets/cats/**'
+      - 'assets/plants/**'
+      - 'assets/christmas/**'
+      - '.github/workflows/android-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          gradle-home-cache-cleanup: true
+
+      - name: Run unit tests & build Debug APK
+        working-directory: android
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK contains shared game assets & excludes base_cat
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          ls -lh "$APK"
+          unzip -l "$APK" | grep -q "assets/cats/black/normal/fertilize/f01.png"
+          unzip -l "$APK" | grep -q "assets/plants/p36.png"
+          if unzip -l "$APK" | grep -q "assets/base_cat/"; then
+            echo "ERROR: assets/base_cat should not be bundled in APK!"
+            exit 1
+          fi
+          cp "$APK" /tmp/CatGardener-Android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CatGardener-Android-APK
+          path: /tmp/CatGardener-Android.apk
+
+      - name: Publish rolling Android Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: 小猫园丁 Android 版 (最新直装 APK)
+          prerelease: true
+          make_latest: false
+          body: |
+            自动从最新 `main` 分支构建的 **小猫园丁 Android APK**，包含：
+            - 全局屏幕悬浮桌宠（可在任意 App 上方漫步、拖起下落爬回、点击摸摸）
+            - App 内奶油纸质互动窗台试玩与控制台
+            - 7 种猫咪 × 29 组统一画风动作（含踩奶/揣手/抱袋施肥/弓背互哈对决）
+            - 12 种作物（含麦子与苹果/橘子/樱桃果树）、高草压痕倒伏与圣诞雪景彩蛋
+
+            直接在安卓手机下载安装 `CatGardener-Android.apk` 即可使用（若系统提示未知来源安装，选择允许即可）。
+          files: |
+            /tmp/CatGardener-Android.apk

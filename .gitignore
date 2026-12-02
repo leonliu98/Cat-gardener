@@ -16,3 +16,12 @@ tools/_preview/
 *.log
 *.tmp
 *.bak
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.apk

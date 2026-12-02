@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper_bg">#FFF9EE</color>
+    <color name="paper_card">#FFFDF7</color>
+    <color name="paper_ink">#4A2E1E</color>
+    <color name="mint_primary">#6EBB8F</color>
+    <color name="mint_soft">#DDF3E6</color>
+    <color name="warm_gold">#E2A94B</color>
+    <color name="outline_brown">#4A2E1E</color>
+</resources>

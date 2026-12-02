@@ -43,6 +43,14 @@ python main.py
 pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
 ```
 
+### Android 手机端（屏幕悬浮桌宠 + 互动花园）
+
+- 原生 Kotlin 工程位于 [`android/`](./android)，直接复用仓库共享的 7×29 组猫咪与 12 种作物素材（排除 `base_cat` 模板以精简体积）。
+- 支持两种玩法：
+  1. **全屏悬浮小猫（需悬浮窗权限 `SYSTEM_ALERT_WINDOW`）**：小猫与动态草坪常驻手机屏幕底部或顶部，点击小猫可抚摸、拖拽拎起后松手会重力下落并贴屏幕边缘爬回；非猫咪区域点击完全穿透，不影响正常刷其他 App。
+  2. **App 内免权限试玩台**：打开应用即可直接在奶油纸质模拟窗台上摸猫、喂肥、摇果树和切换猫种观看互哈对决。
+- 已配置 GitHub Actions 自动构建（[`.github/workflows/android-build.yml`](./.github/workflows/android-build.yml)），每次推送会自动运行单元测试并打包可直装的 `CatGardener-Android.apk` 发布至 [Releases](https://github.com/leonliu98/Cat-gardener/releases/tag/android-latest)。
+
 ---
 
 ## English Description
@@ -79,6 +87,14 @@ Build a standalone `.exe`:
 ```powershell
 pyinstaller --noconfirm --onefile --windowed --name "小猫园丁" --icon "assets\app.ico" --add-data "assets\cats;assets\cats" --add-data "assets\plants;assets\plants" --add-data "assets\christmas;assets\christmas" --add-data "assets\app.ico;assets" main.py
 ```
+
+### Android Edition (Overlay Pet + Sandbox)
+
+- Native Kotlin project in [`android/`](./android), sharing all `cats/`, `plants/`, and `christmas/` sprite sheets from the repository (excluding `base_cat/` raw templates).
+- Supports two play modes:
+  1. **System-wide Overlay Cat (`SYSTEM_ALERT_WINDOW`)**: Floats the animated cat and interactive crushable grass strip along the bottom or top of your phone screen over other apps with pass-through touches, pet/drag/drop-and-climb-back physics, fertilizing, and harvests.
+  2. **Instant In-App Sandbox**: Try petting, dragging, fertilizing, fruit harvesting, and breed-swap hissing duels immediately inside the cream-paper console window.
+- Automated GitHub Actions workflow ([`.github/workflows/android-build.yml`](./.github/workflows/android-build.yml)) runs unit tests (`testDebugUnitTest`), builds `CatGardener-Android.apk` (`assembleDebug`), and publishes it to [Releases](https://github.com/leonliu98/Cat-gardener/releases/tag/android-latest).
 
 ---
 

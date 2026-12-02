@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小猫园丁</string>
+    <string name="notif_channel_name">桌面小猫悬浮窗</string>
+    <string name="notif_title">小猫园丁正在陪你逛手机</string>
+    <string name="notif_text">点击打开控制台 · 可在设置中开关悬浮小猫</string>
+    <string name="overlay_start">开启屏幕悬浮小猫</string>
+    <string name="overlay_stop">关闭屏幕悬浮小猫</string>
+    <string name="overlay_need_perm">授予悬浮窗权限</string>
+</resources>
