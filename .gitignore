@@ -1,0 +1,18 @@
+# Python bytecode & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# PyInstaller build artifacts
+build/
+dist/
+*-v2.spec
+
+# Temporary scripts, previews, logs
+tools/_preview/
+*.log
+*.tmp
+*.bak
