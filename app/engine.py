@@ -178,6 +178,8 @@ class WindowGardenerEngine:
         self.busy = 0.0
         self.sleep_until = 0
         self.rest_until = 0
+        self.loaf_until = 0
+        self.knead_until = 0
         self._sleep_after_yawn = False
 
         # Garden jobs
@@ -771,7 +773,7 @@ class WindowGardenerEngine:
 
     def _current_bitmap(self) -> Bitmap:
         flip = False
-        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss") and self.dir < 0:
+        if self.state in ("crawl", "stretch", "groom", "play", "yawn", "hiss", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest") and self.dir < 0:
             flip = True
         elif self.state in ("wall", "leap", "ledge") and self.climb_mirror:
             flip = True
@@ -814,8 +816,8 @@ class WindowGardenerEngine:
         if self.job or self.hovering or self.pet_kind or self.swap_active:
             return
         now = self.now()
-        if self.state == "rest":
-            self.next_idle_action = now + random.randint(4000, 9000)
+        if self.state in ("rest", "loaf", "knead"):
+            self.next_idle_action = now + random.randint(3500, 7500)
             return
         if self.state == "sleep":
             self.next_idle_action = now + random.randint(3000, 6000)
@@ -834,36 +836,44 @@ class WindowGardenerEngine:
                 self.next_idle_action = now + 1200
                 return
 
-        r = random.randint(0, 99)
-        if r < 32:
-            self.enter_state("crawl")
-            self.next_idle_action = now + random.randint(5000, 11000)
-        elif r < 44:
-            self.enter_state("tend")
-            self.next_idle_action = now + random.randint(5000, 11000)
-        elif r < 52:
-            self.enter_state("water")
-            self.next_idle_action = now + random.randint(5000, 11000)
-        elif r < 64:
-            self.enter_state("groom")
-            self.next_idle_action = now + random.randint(4500, 9500)
-        elif r < 74:
-            self.enter_state("play")
-            self.next_idle_action = now + random.randint(4000, 8500)
-        elif r < 82:
-            self.enter_state("stretch")
-            self.next_idle_action = now + random.randint(4500, 9000)
-        elif r < 88:
-            self._sleep_after_yawn = False
-            self.enter_state("yawn")
-            self.next_idle_action = now + random.randint(4000, 8500)
-        elif r < 96:
+        lush_grass = self.cfg.lawn >= 0.45
+        snow_on = self.cfg.snow_enabled
+        choices = [
+            ("crawl", 26),
+            ("loaf", 14),
+            ("knead", 15 if lush_grass else 9),
+            ("groom", 10),
+            ("scratch", 8),
+            ("birdwatch", 15 if snow_on else 10),
+            ("roll", 11 if lush_grass else 7),
+            ("play", 12 if snow_on else 8),
+            ("stretch", 6),
+            ("yawn", 5),
+            ("tend", 8),
+            ("water", 6),
+            ("rest", 6),
+            ("idle", 4),
+        ]
+        act = random.choices([c[0] for c in choices], weights=[c[1] for c in choices], k=1)[0]
+        if act == "loaf":
+            self.enter_state("loaf")
+            self.loaf_until = now + random.randint(5500, 10500)
+            self.next_idle_action = self.loaf_until + 2000
+        elif act == "knead":
+            self.enter_state("knead")
+            self.knead_until = now + random.randint(2400, 4600)
+            self.next_idle_action = self.knead_until + 2000
+        elif act == "rest":
             self.enter_state("rest")
             self.rest_until = now + random.randint(5000, 12000)
             self.next_idle_action = self.rest_until + 3000
         else:
-            self.enter_state("idle")
-            self.next_idle_action = now + random.randint(4500, 9500)
+            if act in ("birdwatch", "play", "roll"):
+                self.dir = random.choice((-1, 1))
+            if act == "yawn":
+                self._sleep_after_yawn = False
+            self.enter_state(act)
+            self.next_idle_action = now + random.randint(4000, 9000)
 
     def _water_stand_dx(self) -> int:
         bmps = self.sprites.actions.get("water", [])
@@ -1130,8 +1140,18 @@ class WindowGardenerEngine:
         elif self.hovering and not self.dragging and not self.drop_falling and not self.climb_up:
             self.hovering = False
             self.pet_kind = 0
-            self.enter_state("idle")
-            self.next_idle_action = now + random.randint(2000, 4500)
+            # Real cat habit: contented kneading or belly-roll after nice petting!
+            if now - self.hover_start > 900 and random.randint(0, 9) < 5:
+                if random.randint(0, 1) == 0:
+                    self.enter_state("knead")
+                    self.knead_until = now + random.randint(2400, 4200)
+                    self.next_idle_action = self.knead_until + 2000
+                else:
+                    self.enter_state("roll")
+                    self.next_idle_action = now + random.randint(3500, 7000)
+            else:
+                self.enter_state("idle")
+                self.next_idle_action = now + random.randint(2000, 4500)
         elif self.hovering and not self.dragging:
             self.hovering = False
             self.pet_kind = 0
@@ -1141,9 +1161,26 @@ class WindowGardenerEngine:
             if self.state == "sleep" and now >= self.sleep_until:
                 self.enter_state("stretch" if random.randint(0, 9) < 7 else "idle")
                 self.next_idle_action = now + random.randint(3500, 7000)
-            if self.state == "rest" and now >= self.rest_until:
+            elif self.state == "rest" and now >= self.rest_until:
                 self.enter_state("stretch" if random.randint(0, 9) < 6 else "idle")
                 self.next_idle_action = now + random.randint(3500, 7500)
+            elif self.state == "knead" and now >= self.knead_until:
+                # Real cat habit: knead a comfy spot, then tuck into a cat loaf or rest!
+                follow = random.randint(0, 9)
+                if follow < 5:
+                    self.enter_state("loaf")
+                    self.loaf_until = now + random.randint(5500, 9500)
+                    self.next_idle_action = self.loaf_until + 2000
+                elif follow < 8:
+                    self.enter_state("rest")
+                    self.rest_until = now + random.randint(5000, 10000)
+                    self.next_idle_action = self.rest_until + 2500
+                else:
+                    self.enter_state("idle")
+                    self.next_idle_action = now + random.randint(3000, 6000)
+            elif self.state == "loaf" and now >= self.loaf_until:
+                self.enter_state("stretch" if random.randint(0, 9) < 5 else "idle")
+                self.next_idle_action = now + random.randint(3500, 7000)
             if self.state == "crawl" and not self.hovering and not self.climb_up:
                 self.x += self.dir * self.walk_speed * dp * dt
                 if self.x >= self.edge_x1:
@@ -1285,10 +1322,10 @@ class WindowGardenerEngine:
                 self.enter_state("idle")
                 self.target_hold_until = now + 1200
 
-        if self.pour_front and self.job not in (1, 2):
+        if self.pour_front and self.job not in (1, 2, 5, 6):
             self._set_pour_front(False)
 
-        if self.state in ("tend", "water", "crawl"):
+        if self.state in ("tend", "water", "crawl", "harvest"):
             self.busy += dt
         elif self.busy > 0:
             self.busy = max(0.0, self.busy - dt * 0.08)
@@ -1311,13 +1348,25 @@ class WindowGardenerEngine:
                         self.job_plant = th
                         self.job_win = jw
                         self._set_pour_front(True)
-                    elif random.randint(0, 99) < 18:
-                        self.job = 3
-                        self.job_plant = random.randint(0, len(ga.plants) - 1)
-                        self.job_win = jw
-                if self.job in (1, 3) and 0 <= self.job_plant < len(ga.plants):
+                    else:
+                        fr = self.garden_mgr.ripe_fruit_plant(ga, now)
+                        if fr >= 0 and random.randint(0, 99) < 38:
+                            self.job = 5
+                            self.job_plant = fr
+                            self.job_win = jw
+                            self._set_pour_front(True)
+                        elif random.randint(0, 99) < 16:
+                            self.job = 3
+                            self.job_plant = random.randint(0, len(ga.plants) - 1)
+                            self.job_win = jw
+                if self.job in (1, 3, 5) and 0 <= self.job_plant < len(ga.plants):
                     px = self.garden_mgr.plant_world_x(ga, self.job_plant, self.x)
-                    goal = px + (-self._water_stand_dx() if self.job == 1 else 13.0 * dp)
+                    if self.job == 1:
+                        goal = px - self._water_stand_dx()
+                    elif self.job == 5:
+                        goal = px - 22.0 * dp
+                    else:
+                        goal = px + 13.0 * dp
                     goal = max(float(self.edge_x0), min(float(self.edge_x1), goal))
                     d = goal - self.x
                     if abs(d) > int(6 * dp):
@@ -1329,21 +1378,37 @@ class WindowGardenerEngine:
                             self.enter_state("water")
                             self.job_end = now + 1480
                             self.job = 2
+                        elif self.job == 5:
+                            self.dir = 1 if px >= self.x else -1
+                            self.enter_state("harvest")
+                            self.job_end = now + 880
+                            self.job = 6
                         else:
                             self.enter_state("tend")
                             self.job_end = now + 720
                             self.job = 4
-                elif self.job in (2, 4) and now >= self.job_end:
+                elif self.job in (2, 4, 6) and now >= self.job_end:
                     if self.job == 2 and 0 <= self.job_plant < len(ga.plants):
                         ga.plants[self.job_plant].water = 1.0
                         ga.plants[self.job_plant].pop = 1.0
                         ga.plants[self.job_plant].wet = 1.0
                         self.garden_mgr.splash_plant = self.job_plant
+                    elif self.job == 6 and 0 <= self.job_plant < len(ga.plants):
+                        hp = ga.plants[self.job_plant]
+                        hp.harvested_at = now
+                        hp.pop = 1.0
+                        hp.wet = 0.85
+                        hp.stage = 1
+                        hp.grow = 0.0
+                        self.garden_mgr.harvest_burst_plant = self.job_plant
+                    was_harvest = (self.job == 6)
                     self.job = 0
                     self.job_plant = -1
                     self.job_win = None
                     self._set_pour_front(False)
-                    self.enter_state("idle")
+                    self.enter_state("knead" if (was_harvest and random.randint(0, 9) < 4) else "idle")
+                    if self.state == "knead":
+                        self.knead_until = now + random.randint(2200, 3800)
                     self.next_job_time = now + (random.randint(700, 1600) if now < self.rush_until else random.randint(2500, 6000))
             elif self.job:
                 self.job = 0

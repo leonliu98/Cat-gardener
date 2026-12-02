@@ -11,6 +11,30 @@ from .assets import NUM_SPECIES, PlantAndDecorAssets
 from .win32_api import get_process_exe_name
 
 
+FRUIT_SPECIES = (8, 9, 10, 11)  # Wheat, Apple Tree, Orange Tree, Cherry Tree
+FRUIT_DROP_COLORS = {
+    8: ((246, 198, 70), (234, 176, 48)),   # Golden wheat grains
+    9: ((226, 56, 56), (242, 82, 74)),     # Red apples
+    10: ((246, 146, 42), (255, 174, 58)),  # Orange tangerines
+    11: ((214, 38, 66), (236, 62, 86)),    # Ruby cherries
+}
+
+
+@dataclass
+class HarvestDrop:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    radius: float
+    color: tuple[int, int, int]
+    life: float
+    max_life: float
+    floor_y: float
+    bounces: int = 0
+    is_grain: bool = False
+
+
 @dataclass
 class PlantInst:
     sp: int = 0
@@ -21,6 +45,7 @@ class PlantInst:
     grow: float = 0.0
     pop: float = 0.0
     wet: float = 0.0
+    harvested_at: int = 0
 
 
 @dataclass
@@ -76,10 +101,10 @@ def species_for_window(hwnd: int, christmas_mode: bool) -> int:
         hs = 5381
         for ch in nm:
             hs = (hs * 33 + ord(ch)) & 0xFFFFFFFF
-        pool = [0, 1, 2, 3, 4, 5, 6, 7] if christmas_mode else [0, 1, 2, 5, 6, 7]
+        pool = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] if christmas_mode else [0, 1, 2, 5, 6, 7, 8, 9, 10, 11]
         sp = pool[hs % len(pool)]
     if sp < 0:
-        sp = 3 if christmas_mode else 2
+        sp = 9 if christmas_mode else 8
     return sp
 
 
@@ -109,6 +134,9 @@ class GardenManager:
         self.bits: list[WaterBit] = []
         self.bit_acc = 0.0
         self.splash_plant = -1
+        self.harvest_drops: list[HarvestDrop] = []
+        self.harvest_acc = 0.0
+        self.harvest_burst_plant = -1
         self.flakes: list[SnowFlake] = []
         self.last_w = 0
 
@@ -164,13 +192,19 @@ class GardenManager:
                 p.pop = 0.75
                 if i == 0:
                     p.sp = g.species
-                elif christmas_mode and random.random() < 0.38:
+                elif i == 1 and g.species not in FRUIT_SPECIES:
+                    # Guarantee wheat or fruit tree presence on multi-crop sills!
+                    p.sp = random.choice(FRUIT_SPECIES)
+                    p.stage = random.choice((1, 2, 2))
+                elif christmas_mode and random.random() < 0.28:
                     # Festive Poinsettia (3) & Holly (4) mixed in!
                     p.sp = random.choice((3, 4))
-                elif random.random() < 0.55:
+                elif random.random() < 0.36:
+                    p.sp = random.choice(FRUIT_SPECIES)
+                elif random.random() < 0.45:
                     p.sp = g.species
                 else:
-                    pool = list(range(NUM_SPECIES)) if christmas_mode else [0, 1, 2, 5, 6, 7]
+                    pool = list(range(NUM_SPECIES)) if christmas_mode else [0, 1, 2, 5, 6, 7, 8, 9, 10, 11]
                     p.sp = random.choice(pool)
         g.width_dip = w_dip
         g.fresh_start = False
@@ -212,6 +246,41 @@ class GardenManager:
                 low = p.water
                 best = i
         return best
+
+    def ripe_fruit_plant(self, g: Garden, now: int) -> int:
+        """Return index of a mature wheat or fruit tree ready for cat harvest."""
+        cands = [
+            i for i, p in enumerate(g.plants)
+            if p.stage == 2 and p.sp in FRUIT_SPECIES and p.water >= 0.15 and (now - p.harvested_at) > 18000
+        ]
+        return random.choice(cands) if cands else -1
+
+    def spawn_harvest(self, g: Garden | None, idx: int, H: int, bottom_inset: int, dp: float, n: int = 4):
+        if not g or idx < 0 or idx >= len(g.plants):
+            return
+        p = g.plants[idx]
+        p_idx = p.sp * 3 + p.stage
+        ph = self.assets.scaled_plants[p_idx][0].shape[0] if p_idx < len(self.assets.scaled_plants) else int(30 * dp)
+        cx = self.left_pad + p.u * self.band_w
+        top_y = float((H - bottom_inset) - ph * 0.72)
+        floor_y = float(H - bottom_inset - max(2, int(2 * dp)))
+        cols = FRUIT_DROP_COLORS.get(p.sp, ((244, 196, 68), (226, 62, 62)))
+        is_grain = (p.sp == 8)
+        for _ in range(n):
+            life = 1.45 + random.uniform(0.0, 0.45)
+            self.harvest_drops.append(HarvestDrop(
+                x=cx + random.uniform(-10.0, 10.0) * dp,
+                y=top_y + random.uniform(-6.0, 6.0) * dp,
+                vx=random.uniform(-34.0, 34.0) * dp,
+                vy=-random.uniform(35.0, 82.0) * dp,
+                radius=max(2.2, (3.2 if not is_grain else 2.5) * dp),
+                color=random.choice(cols),
+                life=life,
+                max_life=life,
+                floor_y=floor_y,
+                bounces=0,
+                is_grain=is_grain,
+            ))
 
     def plant_world_x(self, g: Garden | None, idx: int, fallback_x: float) -> float:
         if not g or idx < 0 or idx >= len(g.plants):
@@ -277,6 +346,77 @@ class GardenManager:
                     continue
             alive.append(b)
         self.bits = alive[-240:]
+
+    def update_harvest_drops(self, dt: float, H: int, bottom_inset: int, dp: float,
+                             job: int, job_plant: int, cat_frame: int, g: Garden | None):
+        if job == 6 and job_plant >= 0 and cat_frame in (1, 2, 3, 4):
+            self.harvest_acc += dt
+            while self.harvest_acc >= 0.16:
+                self.harvest_acc -= 0.16
+                self.spawn_harvest(g, job_plant, H, bottom_inset, dp, n=2)
+        else:
+            self.harvest_acc = 0.0
+
+        if self.harvest_burst_plant >= 0:
+            self.spawn_harvest(g, self.harvest_burst_plant, H, bottom_inset, dp, n=6)
+            self.harvest_burst_plant = -1
+
+        alive = []
+        for d_item in self.harvest_drops:
+            d_item.vy += 320.0 * dp * dt
+            d_item.x += d_item.vx * dt
+            d_item.y += d_item.vy * dt
+            if d_item.y >= d_item.floor_y:
+                d_item.y = d_item.floor_y
+                if d_item.bounces < 2 and abs(d_item.vy) > 25.0 * dp:
+                    d_item.vy = -abs(d_item.vy) * 0.42
+                    d_item.vx *= 0.65
+                    d_item.bounces += 1
+                else:
+                    d_item.vy = 0.0
+                    d_item.vx *= 0.85
+            d_item.life -= dt
+            if d_item.life > 0:
+                alive.append(d_item)
+        self.harvest_drops = alive[-64:]
+
+    def _draw_harvest_drops(self, buf: np.ndarray, W: int, H: int):
+        for d_item in self.harvest_drops:
+            a = int(255 * min(1.0, d_item.life / 0.45))
+            if a <= 8:
+                continue
+            cx, cy = int(round(d_item.x)), int(round(d_item.y))
+            r = max(2, int(round(d_item.radius)))
+            rx = r + 1 if d_item.is_grain else r
+            ry = max(2, r - 1) if d_item.is_grain else r
+            cr, cg, cb = d_item.color
+            for oy in range(-ry - 1, ry + 2):
+                ty = cy + oy
+                if ty < 0 or ty >= H:
+                    continue
+                for ox in range(-rx - 1, rx + 2):
+                    tx = cx + ox
+                    if tx < 0 or tx >= W:
+                        continue
+                    dist_in = (ox * ox) / max(1.0, rx * rx) + (oy * oy) / max(1.0, ry * ry)
+                    dist_out = (ox * ox) / max(1.0, (rx + 1.0) ** 2) + (oy * oy) / max(1.0, (ry + 1.0) ** 2)
+                    if dist_in <= 0.35 and ox < 0 and oy < 0:
+                        # Crisp cartoon specular highlight dot
+                        buf[ty, tx, 0] = min(255, int(235 * a / 255))
+                        buf[ty, tx, 1] = min(255, int(248 * a / 255))
+                        buf[ty, tx, 2] = min(255, int(255 * a / 255))
+                        buf[ty, tx, 3] = max(buf[ty, tx, 3], a)
+                    elif dist_in <= 1.0:
+                        buf[ty, tx, 0] = int(cb * a / 255)
+                        buf[ty, tx, 1] = int(cg * a / 255)
+                        buf[ty, tx, 2] = int(cr * a / 255)
+                        buf[ty, tx, 3] = max(buf[ty, tx, 3], a)
+                    elif dist_out <= 1.0:
+                        # Matching #4A2E1E outline rim
+                        buf[ty, tx, 0] = int(30 * a / 255)
+                        buf[ty, tx, 1] = int(46 * a / 255)
+                        buf[ty, tx, 2] = int(74 * a / 255)
+                        buf[ty, tx, 3] = max(buf[ty, tx, 3], a)
 
     def update_snow(self, dt: float, W: int, H: int, dpi: int, enabled: bool):
         if not enabled:
@@ -576,9 +716,9 @@ class GardenManager:
             ty = H - bottom_inset - th + int(2 * dp)
             self._blit_rgba_over_bgra(buf, tree_rgba, tx, ty, shine=0.0)
 
-        # 2) Plants with gentle wind sway
+        # 2) Plants / wheat / fruit trees with gentle wind sway (+ harvest shake!)
         bottom = H - bottom_inset
-        for p in g.plants:
+        for pi, p in enumerate(g.plants):
             idx = p.sp * 3 + p.stage
             if idx < 0 or idx >= len(self.assets.scaled_plants):
                 idx = 0
@@ -596,17 +736,21 @@ class GardenManager:
             dx = cx - bm.shape[1] // 2
             dy = bottom - bm.shape[0] + int(p.y_jit)
             phase = p.u * 5.4 + p.sp * 2.3
-            self._blit_plant_sway(buf, bm, dx, dy, phase, p.wet * 0.55, dp)
+            shaking = 1.0 if (job == 6 and job_plant == pi) else 0.0
+            self._blit_plant_sway(buf, bm, dx, dy, phase, p.wet * 0.55, dp, shake=shaking)
 
         # 3) Falling snow particles
         self.update_snow(dt, W, H, dpi, snow_enabled)
         if snow_enabled and self.flakes:
             self._draw_snow(buf, W, H, dp)
 
-        # 4) Water droplets / splashes
+        # 4) Water droplets / splashes & falling harvested fruits/wheat
         self.update_bits(dt, H, bottom_inset, job, job_plant, cat_frame, cat_x, spout_dx, spout_up, g)
         if self.bits:
             self._draw_bits(buf, W, H)
+        self.update_harvest_drops(dt, H, bottom_inset, dp, job, job_plant, cat_frame, g)
+        if self.harvest_drops:
+            self._draw_harvest_drops(buf, W, H)
 
         return buf.tobytes()
 
@@ -640,7 +784,7 @@ class GardenManager:
         dst_bgra[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
 
     def _blit_plant_sway(self, dst_bgra: np.ndarray, src_rgba: np.ndarray, dx: int, dy: int,
-                         phase: float, shine: float, dp: float):
+                         phase: float, shine: float, dp: float, shake: float = 0.0):
         H, W = dst_bgra.shape[:2]
         bh, bw = src_rgba.shape[:2]
         gust = 3.2 + 1.7 * math.sin(self.sway_t * 0.75 + phase * 1.9)
@@ -649,9 +793,11 @@ class GardenManager:
             if ty < 0 or ty >= H:
                 continue
             k = (bh - 1 - y) / (bh - 1) if bh > 1 else 0.0
+            sh_x = shake * 4.2 * dp * k * math.sin(self.sway_t * 36.0 + y * 0.12) if shake > 0.0 else 0.0
             off = int(round(
                 gust * dp * k * k * math.sin(self.sway_t * 2.2 + phase + k * 0.9)
                 + 0.55 * dp * k * math.sin(self.sway_t * 6.1 + phase * 2.2 + y * 0.35)
+                + sh_x
             ))
             sx0 = max(0, -(dx + off))
             sx1 = min(bw, W - (dx + off))

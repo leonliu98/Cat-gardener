@@ -417,7 +417,7 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
                 draw.ellipse([hx_r - lr * 2, hy_m - lr, hx_r, hy_m + lr], fill=(64, 138, 68, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - lr, hy_m - lr - 3, hx_r + lr + 2, hy_m + 3], fill=(82, 162, 82, 255), outline=(62, 38, 27, 255), width=2)
                 draw.ellipse([hx_r - 3, hy_m - 3, hx_r + 4, hy_m + 4], fill=(235, 64, 64, 255), outline=(62, 38, 27, 255), width=1)
-        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn"):
+        if np.any(sweater) and action_name in ("idle", "rest", "pet1", "pet2", "water", "hold", "fall", "drop", "groom", "yawn", "loaf", "knead", "birdwatch"):
             sy, sx = np.where(sweater)
             if len(sy) > 0:
                 dists = (sx - fcx) ** 2 + (sy - fcy) ** 2

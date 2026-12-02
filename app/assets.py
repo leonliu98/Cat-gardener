@@ -38,11 +38,17 @@ ACTION_DEFS = {
     "groom":  {"frames": 6,  "frame_ms": 165, "anchor": 0, "loop": False},
     "play":   {"frames": 6,  "frame_ms": 120, "anchor": 0, "loop": False},
     "yawn":   {"frames": 5,  "frame_ms": 170, "anchor": 0, "loop": False},
+    "loaf":   {"frames": 6,  "frame_ms": 240, "anchor": 0, "loop": True},
+    "knead":  {"frames": 6,  "frame_ms": 145, "anchor": 0, "loop": True},
+    "scratch":{"frames": 6,  "frame_ms": 105, "anchor": 0, "loop": False},
+    "birdwatch":{"frames": 6,"frame_ms": 155, "anchor": 0, "loop": False},
+    "roll":   {"frames": 6,  "frame_ms": 175, "anchor": 0, "loop": False},
+    "harvest":{"frames": 6,  "frame_ms": 145, "anchor": 0, "loop": False},
 }
 
 HAT_SPEC = 130.0  # matches compact 0.65x packed sprites in assets/cats
 PLANT_SPEC = 200.0
-NUM_SPECIES = 8
+NUM_SPECIES = 12
 
 
 class Bitmap:
@@ -159,7 +165,7 @@ class CatSpriteSet:
                 bmps.append(Bitmap(np.array(sim)))
             self.actions[act] = bmps
 
-        for act in ("crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play", "yawn"):
+        for act in ("crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play", "yawn", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest"):
             self.flipped[act] = [b.flip_h() for b in self.actions[act]]
 
         self.ledge_w = max((b.w for b in self.actions["ledge"]), default=0)
