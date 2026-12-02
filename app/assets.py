@@ -249,10 +249,20 @@ class PlantAndDecorAssets:
 
     def rebuild(self, plant_scale: float, cat_scale: float, dpi: int) -> int:
         stage_boost = (1.45, 1.15, 1.00)
+        wheat_boost = (1.50, 1.30, 1.35)
+        tree_boost = (1.85, 2.20, 2.68)
         self.scaled_plants.clear()
         tallest = 0
         for i, im in enumerate(self.raw_plants):
-            s = plant_scale * stage_boost[i % 3]
+            sp = i // 3
+            st = i % 3
+            if sp == 8:
+                boost = wheat_boost[st]
+            elif sp in (9, 10, 11):
+                boost = tree_boost[st]
+            else:
+                boost = stage_boost[st]
+            s = plant_scale * boost
             sim = _resize_pil(im, s)
             arr = np.array(sim, dtype=np.uint8)
             wilted = _make_wilted_rgba(arr)
@@ -260,7 +270,7 @@ class PlantAndDecorAssets:
             tallest = max(tallest, arr.shape[0])
 
         self.scaled_tree.clear()
-        tree_scale = plant_scale * 1.48
+        tree_scale = plant_scale * 2.15
         for im in self.raw_tree:
             sim = _resize_pil(im, tree_scale)
             arr = np.array(sim, dtype=np.uint8)

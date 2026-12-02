@@ -371,26 +371,40 @@ def draw_christmas_tree(frame_idx: int) -> Image.Image:
 # ---------------------------------------------------------------------------
 # Arch-Back Hissing Cat Base (Black Cat Template, 3 frames) + Comic Bubbles
 # ---------------------------------------------------------------------------
-def draw_hiss_cat_base(frame_idx: int) -> Image.Image:
-    """Draw an 8-frame KuroCat-inspired expressive arch-back hissing black cat facing RIGHT.
+def _fur_tuft_pts(x0, y0, x1, y1, nx_dir, ny_dir, height, steps=6):
+    """Build organic curved fur tuft spike with slight hook curve."""
+    pts = [(x0, y0)]
+    mx = (x0 + x1) * 0.5 + nx_dir * height
+    my = (y0 + y1) * 0.5 + ny_dir * height
+    pts.append(((x0 + mx) * 0.5 + nx_dir * height * 0.15, (y0 + my) * 0.5 + ny_dir * height * 0.15))
+    pts.append((mx, my))
+    pts.append(((x1 + mx) * 0.5 - nx_dir * height * 0.08, (y1 + my) * 0.5 - ny_dir * height * 0.08))
+    pts.append((x1, y1))
+    return pts
 
-    Frames 0..3 (f01..f04): Smooth build-up from startled crouch -> progressive spine arch,
-      5 spiky hackle fur tufts sprouting along the back, slanted angry upper eyelids,
-      ears flattening back, and tail curling upward into a puffed '?'.
-    Frames 4..7 (f05..f08): Full arched hiss cycle with open fanged mouth, shivering
-      hackles, tail bristle sway, and warning paw tension.
+
+def draw_hiss_cat_base(frame_idx: int) -> Image.Image:
+    """Draw an 8-frame KuroCat-inspired expressive arch-back puffed-up hissing cat facing RIGHT.
+
+    Frames 0..3 (f01..f04): Coil anticipation (f01) -> explosive upward spring & giant 1.32x puff-up
+      with curved organic hackles, shaggy bottle-brush tail, puffed cheeks, and pinned ears.
+    Frames 4..7 (f05..f08): Dynamic warning hiss cycle with alternating raised swatting forepaw,
+      breathing arch surge, shivering fur tufts, fanged mouth & curled hissing tongue.
     """
-    w, h = 292, 260
+    w, h = 368, 328
     im, d = _new(w, h)
 
-    # Arch & tension progression across 8 frames
-    arch_curve = [0.22, 0.52, 0.82, 1.00, 1.00, 1.03, 0.98, 1.01]
+    # f01=low coil anticipation -> f02 spring up -> f03 peak burst -> f04 settle arch -> f05..f08 dynamic cycle
+    arch_curve = [0.18, 0.62, 0.96, 1.00, 1.04, 0.97, 1.06, 0.99]
     arch = arch_curve[frame_idx]
-    hackle_s = [0.10, 0.45, 0.85, 1.00, 1.00, 1.08, 0.96, 1.05][frame_idx]
-    eye_anger = [0.25, 0.60, 0.90, 1.00, 1.00, 1.00, 1.00, 1.00][frame_idx]
-    mouth_open = [0.0, 0.15, 0.45, 0.85, 1.00, 0.92, 1.00, 0.88][frame_idx]
-    tail_wag = [0.0, -3.0, -5.0, -2.0, 2.0, -4.0, 3.0, -2.0][frame_idx]
-    body_jitter_y = [0.0, -1.5, -3.0, -4.0, -4.0, -6.0, -3.0, -5.0][frame_idx]
+    coil_y = [10.0, -4.0, -10.0, -3.0, -5.0, 2.0, -8.0, 0.0][frame_idx]
+    hackle_s = [0.20, 0.68, 0.98, 1.00, 1.06, 0.95, 1.10, 0.98][frame_idx]
+    eye_anger = [0.22, 0.68, 0.96, 1.00, 1.00, 1.00, 1.00, 1.00][frame_idx]
+    mouth_open = [0.05, 0.35, 0.85, 0.95, 1.00, 0.82, 1.00, 0.86][frame_idx]
+    tail_wag = [0.0, -5.0, -8.0, 2.0, -6.0, 5.0, -7.0, 4.0][frame_idx]
+    swat_lift = [0.0, 4.0, 10.0, 6.0, 26.0, 4.0, 32.0, 8.0][frame_idx]
+    puff = 1.0 + 0.28 * arch
+    ground_y = 314
 
     fur_col = (28, 28, 28, 255)
     sweater_col = (140, 216, 176, 255)
@@ -399,134 +413,155 @@ def draw_hiss_cat_base(frame_idx: int) -> Image.Image:
     straw_col = (241, 201, 125, 255)
     straw_band = (220, 168, 86, 255)
 
-    # 1) Expressive S-hook puffed tail (merged into body seamlessly)
-    tail_lift = 32.0 * arch
-    tail_poly = _catmull_rom([
-        (86, 166 - 20 * arch),
-        (66, 154 - 18 * arch),
-        (52, 126 - tail_lift * 0.55 + tail_wag),
-        (48, 92 - tail_lift * 0.75 + tail_wag),
-        (60, 68 - tail_lift * 0.6 + tail_wag * 1.3),
-        (68, 56 - tail_lift * 0.6 + tail_wag * 1.3),
-        (54, 48 - tail_lift * 0.6 + tail_wag * 1.3),
-        (34, 64 - tail_lift * 0.75 + tail_wag),
-        (27, 98 - tail_lift * 0.8 + tail_wag),
-        (34, 138 - tail_lift * 0.55 + tail_wag),
-        (52, 170 - 16 * arch),
-        (78, 182 - 16 * arch),
+    # 1) Shaggy bottle-brush puffed tail (core + organic bristles around curve!)
+    tail_lift = 62.0 * arch
+    tb = 15.0 * puff
+    t_base_y = 216 - 42 * arch + coil_y * 0.6
+    tail_core = _catmull_rom([
+        (102, t_base_y),
+        (74, t_base_y - 14),
+        (54, t_base_y - 54 - tail_lift * 0.4 + tail_wag),
+        (52, 102 - tail_lift * 0.65 + tail_wag),
+        (76, 74 - tail_lift * 0.55 + tail_wag * 1.2),
+        (86 - tb * 0.3, 56 - tail_lift * 0.55 + tail_wag * 1.2),
+        (54 - tb * 0.6, 48 - tail_lift * 0.55 + tail_wag * 1.2),
+        (26 - tb * 0.5, 76 - tail_lift * 0.68 + tail_wag),
+        (18 - tb * 0.4, 124 - tail_lift * 0.68 + tail_wag),
+        (30 - tb * 0.2, 180 - tail_lift * 0.42 + tail_wag),
+        (58, t_base_y + 16),
+        (94, t_base_y + 24),
+    ], 6)
+    tail_spurs = []
+    if arch > 0.35:
+        spur_pts = [
+            (22 - tb * 0.4, 124 - tail_lift * 0.68 + tail_wag, -1.0, -0.2, 15 * arch),
+            (24 - tb * 0.5, 90 - tail_lift * 0.68 + tail_wag, -0.9, -0.5, 16 * arch),
+            (46 - tb * 0.5, 52 - tail_lift * 0.55 + tail_wag * 1.1, -0.4, -0.9, 15 * arch),
+            (32 - tb * 0.2, 160 - tail_lift * 0.5 + tail_wag, -0.9, 0.2, 13 * arch),
+        ]
+        for sx, sy, nx_d, ny_d, sh in spur_pts:
+            tail_spurs.append(_fur_tuft_pts(sx - 4, sy + 10, sx + 4, sy - 10, nx_d, ny_d, sh))
+
+    # 2) Rigid braced legs + animated threatening swat forepaw (f05, f07 lift paw toward opponent!)
+    leg_top_y = 228 - 28 * arch + coil_y * 0.5
+    far_hind = _catmull_rom([(116, leg_top_y), (132, 260), (128, ground_y - 10), (144, ground_y - 2), (116, ground_y), (108, 258)], 6)
+    near_hind = _catmull_rom([(74, leg_top_y - 8), (98, 252), (94, ground_y - 10), (114, ground_y), (78, ground_y + 1), (68, 256)], 6)
+    far_fore = _catmull_rom([(198, leg_top_y - 2), (216, 258), (228, ground_y - 6), (206, ground_y), (190, 256)], 6)
+    near_fore = _catmull_rom([
+        (172, leg_top_y - 4),
+        (188 + swat_lift * 0.55, 256 - swat_lift * 0.8),
+        (198 + swat_lift * 1.15, ground_y - 8 - swat_lift * 1.25),
+        (172 + swat_lift * 1.05, ground_y - swat_lift * 1.10),
+        (160, 254 - swat_lift * 0.35),
     ], 6)
 
-    # 2) Natural bent digitigrade legs (shorter, chubbier matching crawl/f01.png!)
-    paw_lift = max(0.0, arch - 0.6) * (9.0 if frame_idx in (4, 6) else 2.5)
-    far_hind = _catmull_rom([(98, 166), (110, 184), (108, 214), (120, 222), (100, 224), (92, 190)], 6)
-    near_hind = _catmull_rom([(66, 160 - 10 * arch), (84, 176), (80, 214), (94, 224), (68, 225), (60, 192)], 6)
-    far_fore = _catmull_rom([(162, 162), (174, 190), (186, 218 - paw_lift * 0.4), (172, 224 - paw_lift * 0.4), (158, 192)], 6)
-    near_fore = _catmull_rom([(142, 162), (152, 192), (160, 218 - paw_lift), (142, 225 - paw_lift), (134, 190)], 6)
-
-    # 3) Smooth progressive arched back spine + 5 KuroCat-style seamless hackle fur tufts!
-    arch_peak_y = 138 - 44 * arch + body_jitter_y
+    # 3) High puffed Halloween-cat arched spine + curved flame hackles!
+    arch_peak_y = 176 - 78 * arch + coil_y
     torso_poly = _catmull_rom([
-        (64, 180),
-        (62, 146 - 16 * arch),
-        (78, arch_peak_y + 16),
-        (104, arch_peak_y),
-        (134, arch_peak_y + 4),
-        (164, 128 - 10 * arch + body_jitter_y),
-        (172, 170),
-        (132, 174 - 10 * arch),
-        (94, 176 - 8 * arch),
+        (72, 238 - 18 * arch + coil_y * 0.5),
+        (70, 186 - 34 * arch + coil_y * 0.7),
+        (90, arch_peak_y + 22),
+        (126, arch_peak_y),
+        (168, arch_peak_y + 6),
+        (206, 164 - 20 * arch + coil_y * 0.7),
+        (216, 224 - 14 * arch + coil_y * 0.4),
+        (164, 228 - 26 * arch + coil_y * 0.5),
+        (110, 232 - 20 * arch + coil_y * 0.5),
     ], 8)
 
     hackle_polys = []
-    if hackle_s > 0.12:
-        for hx, hy, span, rise in (
-            (132, arch_peak_y + 6, 14, 17),
-            (116, arch_peak_y + 1, 16, 21),
-            (100, arch_peak_y + 1, 15, 20),
-            (85, arch_peak_y + 7, 13, 16),
-            (73, arch_peak_y + 16, 11, 12),
+    if hackle_s > 0.14:
+        for hx, hy, ang, rise in (
+            (178, arch_peak_y + 11, -1.05, 24),
+            (158, arch_peak_y + 3,  -1.25, 31),
+            (136, arch_peak_y + 1,  -1.45, 34),
+            (114, arch_peak_y + 4,  -1.65, 31),
+            (96,  arch_peak_y + 13, -1.90, 25),
+            (82,  arch_peak_y + 26, -2.15, 19),
         ):
             rl = rise * hackle_s
+            tx_d, ty_d = math.cos(ang), math.sin(ang)
+            px_d, py_d = -ty_d * 10.0, tx_d * 10.0
             hackle_polys.append([
-                (hx + span * 0.45, hy + 10),
-                (hx - span * 0.20, hy - rl * 0.45),
-                (hx - span * 0.92, hy - rl),
-                (hx - span * 0.60, hy + 10),
+                (hx - px_d, hy - py_d),
+                (hx + tx_d * rl * 0.55 - px_d * 0.35, hy + ty_d * rl * 0.55 - py_d * 0.35),
+                (hx + tx_d * rl, hy + ty_d * rl),
+                (hx + tx_d * rl * 0.45 + px_d * 0.45, hy + ty_d * rl * 0.45 + py_d * 0.45),
+                (hx + px_d, hy + py_d),
             ])
 
-    # Draw far legs first (behind body)
+    # Far legs behind body
     _poly(d, far_hind, fur_col, width=5)
     _poly(d, far_fore, fur_col, width=5)
 
-    # Outline pass for tail + torso + hackles + near legs (creates ONE unified outer contour!)
-    for poly_pts in [tail_poly, torso_poly, near_hind, near_fore] + hackle_polys:
+    # Unified outer outline pass + clean fill pass across tail, torso, hackles, near legs
+    all_shapes = [tail_core, torso_poly, near_hind, near_fore] + hackle_polys + tail_spurs
+    for poly_pts in all_shapes:
         _poly(d, poly_pts, fur_col, outline=OUTLINE, width=5)
-    # Seamless fill pass on top so hackles & thighs have NO internal seams!
-    for poly_pts in [tail_poly, torso_poly, near_hind, near_fore] + hackle_polys:
+    for poly_pts in all_shapes:
         _poly(d, poly_pts, fur_col, outline=None, width=0)
 
-    # 4) Mint sweater across chest & shoulders (with knit collar/hem ribs)
+    # 4) Knitted mint sweater stretched across arched shoulders/chest
     sw_ctrl = [
-        (114, arch_peak_y + 8),
-        (146, arch_peak_y + 10),
-        (178, 128 - 8 * arch + body_jitter_y),
-        (174, 176),
-        (134, 178 - 8 * arch),
-        (110, 152),
+        (138, arch_peak_y + 12),
+        (180, arch_peak_y + 14),
+        (220, 164 - 18 * arch + coil_y * 0.7),
+        (216, 228 - 14 * arch + coil_y * 0.4),
+        (162, 232 - 20 * arch + coil_y * 0.5),
+        (132, 196 - 14 * arch + coil_y * 0.5),
     ]
     _poly(d, _catmull_rom(sw_ctrl, 8), sweater_col, width=5)
-    for rx in range(132, 170, 9):
-        d.line([rx * SS, 166 * SS, (rx + 2) * SS, 174 * SS], fill=sweater_rib, width=2 * SS)
-    # Re-draw near foreleg top seamlessly over sweater edge if needed? No, sweater covers shoulder nicely,
-    # just draw near foreleg cleanly emerging from sleeve!
-    _poly(d, near_fore, fur_col, outline=OUTLINE, width=4)
+    for rx in range(158, 212, 10):
+        d.line([rx * SS, (216 - 16 * arch + coil_y * 0.4) * SS, (rx + 2) * SS, (225 - 16 * arch + coil_y * 0.4) * SS], fill=sweater_rib, width=2 * SS)
+    _poly(d, near_fore, fur_col, outline=OUTLINE, width=5)
 
-    # 6) Chubby 3/4-turned head tucked forward, airplane ears pinning back progressively
-    hcx = 194 + 5 * arch
-    hcy = 128 + 8 * arch + body_jitter_y * 0.6
-    ear_pin = 16 * arch
+    # 5) Puffed furious head + shaggy cheek ruffs + pinned airplane ears + detailed straw hat
+    hcx = 244 + 8 * arch
+    hcy = 160 + 4 * arch + coil_y * 0.7
+    ear_pin = 20 * arch
 
-    # Far ear (angled back)
-    _poly(d, _catmull_rom([(162, hcy - 22), (140 - ear_pin, hcy - 54 + ear_pin * 0.6), (178, hcy - 40)], 6), fur_col, width=5)
-    _poly(d, _catmull_rom([(162, hcy - 26), (148 - ear_pin * 0.8, hcy - 47 + ear_pin * 0.5), (173, hcy - 37)], 5), ear_mint, outline=None, width=0)
+    _poly(d, _catmull_rom([(204, hcy - 28), (174 - ear_pin, hcy - 68 + ear_pin * 0.6), (224, hcy - 50)], 6), fur_col, width=5)
+    _poly(d, _catmull_rom([(204, hcy - 32), (184 - ear_pin * 0.8, hcy - 58 + ear_pin * 0.5), (218, hcy - 46)], 5), ear_mint, outline=None, width=0)
 
-    # Round chubby head
-    _ellipse(d, hcx, hcy, 50, 42, fur_col, width=5)
+    head_rx = 60 + 7 * arch
+    head_ry = 49 + 5 * arch
+    _ellipse(d, hcx, hcy, head_rx, head_ry, fur_col, width=5)
+    if arch > 0.35:
+        for cy_off, tip_dx in ((4, -18), (19, -15), (32, -10)):
+            _poly(d, [(hcx - head_rx + 10, hcy + cy_off - 8), (hcx - head_rx + tip_dx * arch, hcy + cy_off), (hcx - head_rx + 12, hcy + cy_off + 8)], fur_col, width=4)
+        _ellipse(d, hcx, hcy, head_rx - 2, head_ry - 2, fur_col, outline=None, width=0)
 
-    # Near ear (airplane ear pinning outward/back)
-    _poly(d, _catmull_rom([(168, hcy - 18), (136 - ear_pin, hcy - 48 + ear_pin * 0.8), (182, hcy - 36)], 6), fur_col, width=5)
-    _poly(d, _catmull_rom([(168, hcy - 22), (145 - ear_pin * 0.8, hcy - 43 + ear_pin * 0.7), (177, hcy - 33)], 5), ear_mint, outline=None, width=0)
+    _poly(d, _catmull_rom([(212, hcy - 24), (170 - ear_pin, hcy - 60 + ear_pin * 0.8), (230, hcy - 44)], 6), fur_col, width=5)
+    _poly(d, _catmull_rom([(212, hcy - 28), (182 - ear_pin * 0.8, hcy - 53 + ear_pin * 0.7), (224, hcy - 41)], 5), ear_mint, outline=None, width=0)
 
-    # 7) Straw hat tilted slightly backward on head
-    hat_cy = hcy - 36
-    _ellipse(d, hcx - 3, hat_cy, 72, 15, straw_col, width=5, rot=-0.12)
+    # Straw hat with warm rim shading
+    hat_cy = hcy - 44
+    _ellipse(d, hcx - 3, hat_cy, 85, 18, straw_col, width=5, rot=-0.12)
     dome = _catmull_rom([
-        (hcx - 40, hat_cy),
-        (hcx - 32, hat_cy - 34),
-        (hcx - 4, hat_cy - 40),
-        (hcx + 26, hat_cy - 32),
-        (hcx + 34, hat_cy),
+        (hcx - 48, hat_cy),
+        (hcx - 38, hat_cy - 40),
+        (hcx - 4, hat_cy - 48),
+        (hcx + 32, hat_cy - 38),
+        (hcx + 42, hat_cy),
     ], 8)
     _poly(d, dome, straw_col, width=5)
-    _stroke_curve(d, [(hcx - 38, hat_cy - 3), (hcx + 33, hat_cy - 2)], thick=6, fill=straw_band, outline=None, outline_w=0)
+    _stroke_curve(d, [(hcx - 46, hat_cy - 3), (hcx + 40, hat_cy - 2)], thick=7, fill=straw_band, outline=None, outline_w=0)
 
-    # 8) Big expressive cream sclera (closed round outline!) + sharp slit pupils + slanted angry brow inside eye arc!
-    for ex, ey, rx, ry, side in ((hcx - 8, hcy - 1, 16, 17, 1), (hcx + 26, hcy - 2, 14, 16, -1)):
-        # Draw white sclera with dark brown outline
+    # Wide sclera + sharp vertical slit pupils + furious curved eyelid brow
+    for ex, ey, rx, ry, side in ((hcx - 10, hcy - 2, 18.5, 19.5, 1), (hcx + 31, hcy - 3, 17.5, 19.0, -1)):
         _ellipse(d, ex, ey, rx, ry, (250, 245, 232, 255), width=4)
-        pw = rx * (0.58 - 0.16 * eye_anger)
-        ph = ry * (0.76 - 0.06 * eye_anger)
-        _ellipse(d, ex + 2, ey + 4, pw, ph * 0.88, (16, 16, 16, 255), outline=None, width=0)
-        # Draw slanted angry eyelid strictly INSIDE top of eye ellipse (follows curved upper rim, zero boxy overhang!)
+        pw = rx * (0.58 - 0.22 * eye_anger)
+        ph = ry * (0.80 - 0.04 * eye_anger)
+        _ellipse(d, ex + 2, ey + 4, pw, ph * 0.90, (16, 16, 16, 255), outline=None, width=0)
+        # Sharp white eye glint!
+        _ellipse(d, ex - 1, ey - 1, 2.8, 2.8, (255, 252, 245, 255), outline=None, width=0)
         if eye_anger > 0.12:
-            drop_in = 10 * eye_anger
-            drop_out = 2 * eye_anger
+            drop_in = 13 * eye_anger
+            drop_out = 2.5 * eye_anger
             lid = []
-            # Upper arc along inside of sclera ellipse (top half)
             for k in range(13):
-                ang = math.pi + math.pi * k / 12.0  # pi .. 2*pi (left -> top -> right)
+                ang = math.pi + math.pi * k / 12.0
                 lid.append((ex + (rx - 1) * math.cos(ang), ey + (ry - 1) * math.sin(ang)))
-            # Slanted lower eyelid edge inward toward nose
             if side == 1:
                 lid.append((ex + rx - 1, ey - ry + drop_in + 4))
                 lid.append((ex - rx + 1, ey - ry + drop_out + 2))
@@ -534,25 +569,23 @@ def draw_hiss_cat_base(frame_idx: int) -> Image.Image:
                 lid.append((ex + rx - 1, ey - ry + drop_out + 2))
                 lid.append((ex - rx + 1, ey - ry + drop_in + 4))
             _poly(d, lid, fur_col, outline=None, width=0)
-            # Crisp slanted brow line right along the eyelid cut
             p_l = (ex - rx + 1, ey - ry + (drop_out + 2 if side == 1 else drop_in + 4))
             p_r = (ex + rx - 1, ey - ry + (drop_in + 4 if side == 1 else drop_out + 2))
-            _stroke_curve(d, [p_l, p_r], thick=4, fill=OUTLINE, outline=None, outline_w=0)
-            # Re-stroke outer upper sclera rim cleanly
+            _stroke_curve(d, [p_l, p_r], thick=4.8, fill=OUTLINE, outline=None, outline_w=0)
             d.arc([(ex - rx) * SS, (ey - ry) * SS, (ex + rx) * SS, (ey + ry) * SS], 180, 360, fill=OUTLINE, width=4 * SS)
 
-    # 9) Cute little nose + progressive open hissing mouth with tiny fangs
-    _ellipse(d, hcx + 12, hcy + 10, 4, 2.5, (42, 24, 18, 255), outline=None, width=0)
+    # Wrinkled nose + wide pink hissing mouth, tongue & sharp upper+lower fangs
+    _ellipse(d, hcx + 15, hcy + 12, 4.8, 3.0, (42, 24, 18, 255), outline=None, width=0)
     if mouth_open < 0.25:
-        # Tight tense grimace
-        _stroke_curve(d, [(hcx + 4, hcy + 19), (hcx + 12, hcy + 16), (hcx + 20, hcy + 19)], thick=3, fill=OUTLINE, outline=None, outline_w=0)
+        _stroke_curve(d, [(hcx + 5, hcy + 22), (hcx + 15, hcy + 18), (hcx + 25, hcy + 22)], thick=3.5, fill=OUTLINE, outline=None, outline_w=0)
     else:
-        mh = 4 + 8 * mouth_open
-        mw = 9 + 5 * mouth_open
-        _ellipse(d, hcx + 12, hcy + 21, mw, mh, (224, 92, 98, 255), width=4)
-        if mouth_open > 0.55:
-            _poly(d, [(hcx + 4, hcy + 14), (hcx + 7.5, hcy + 21), (hcx + 11, hcy + 14)], (252, 248, 240, 255), outline=OUTLINE, width=2)
-            _poly(d, [(hcx + 14, hcy + 14), (hcx + 17.5, hcy + 21), (hcx + 21, hcy + 14)], (252, 248, 240, 255), outline=OUTLINE, width=2)
+        mh = 5.5 + 10.0 * mouth_open
+        mw = 11.5 + 6.5 * mouth_open
+        _ellipse(d, hcx + 15, hcy + 25, mw, mh, (224, 92, 98, 255), width=4)
+        _ellipse(d, hcx + 15, hcy + 29, mw * 0.62, mh * 0.48, (245, 138, 142, 255), outline=None, width=0)
+        if mouth_open > 0.45:
+            _poly(d, [(hcx + 5, hcy + 17), (hcx + 9.5, hcy + 26), (hcx + 14, hcy + 17)], (252, 248, 240, 255), outline=OUTLINE, width=2)
+            _poly(d, [(hcx + 17, hcy + 17), (hcx + 21.5, hcy + 26), (hcx + 26, hcy + 17)], (252, 248, 240, 255), outline=OUTLINE, width=2)
 
     return _fin(im, w, h)
 

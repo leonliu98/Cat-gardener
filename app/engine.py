@@ -341,7 +341,7 @@ class WindowGardenerEngine:
         self.enter_state("idle")
 
         dp = self.dpi / 96.0
-        sep = 68.0 * dp
+        sep = 82.0 * dp
         if self.x + sep * 1.4 <= self.edge_x1 - 10 * dp:
             self.swap_new_x0 = self.x + sep
             self.swap_old_dir = 1     # old cat faces right
@@ -372,76 +372,101 @@ class WindowGardenerEngine:
         t = self.swap_t
         dp = self.dpi / 96.0
 
-        if t < 0.45:
-            # Beat 1a: New cat walks briskly along the sill toward old cat
-            u = t / 0.45
+        if t < 0.42:
+            # Beat 1a: New cat trots briskly along the sill toward old cat
+            u = t / 0.42
             ease = u * u * (3.0 - 2.0 * u)
             self.swap_x = self.swap_walk_x0 + (self.swap_new_x0 - self.swap_walk_x0) * ease
             self.swap_new_y_off = 0.0
             self.swap_old_y_off = 0.0
             self.dir = self.swap_old_dir
             self.enter_state("idle")
-        elif t < 0.65:
-            # Beat 1b: New cat reaches out to swat/challenge!
-            u = (t - 0.45) / 0.20
-            swat_push = 12.0 * dp * math.sin(u * math.pi)
+        elif t < 0.68:
+            # Beat 1b: New cat hops slightly & swats; old cat flinches shocked into low coil!
+            u = (t - 0.42) / 0.26
+            swat_push = 13.0 * dp * math.sin(u * math.pi)
             self.swap_x = self.swap_new_x0 + self.swap_new_dir * swat_push
+            self.swap_new_y_off = -7.0 * dp * math.sin(u * math.pi)
+            self.swap_old_y_off = -12.0 * dp * math.sin(min(1.0, max(0.0, (u - 0.15) / 0.85)) * math.pi)
             self.dir = self.swap_old_dir
-            self.enter_state("idle")
-        elif t < 1.15:
-            # Beat 2: Old cat recoils in shock & smoothly arches back (hiss f01->f04, hackles sprout!)
-            u = (t - 0.65) / 0.50
+            self.state = "hiss"
+            self.frame = 0 if u > 0.35 else 0
+            if u <= 0.35:
+                self.enter_state("idle")
+        elif t < 1.20:
+            # Beat 2: Explosive puff-up spring hop! Both cats swell ~1.3x taller with hackles flaring
+            u = (t - 0.68) / 0.52
             ease_out = 1.0 - (1.0 - u) ** 3
-            recoil = 18.0 * dp * ease_out
+            recoil = 20.0 * dp * ease_out
             self.x = max(float(self.edge_x0), min(float(self.edge_x1), self.swap_old_x0 - self.swap_old_dir * recoil))
-            self.swap_x = self.swap_new_x0 - self.swap_new_dir * (6.0 * dp * ease_out)
+            self.swap_x = self.swap_new_x0 - self.swap_new_dir * (8.0 * dp * ease_out)
+            self.swap_old_y_off = -9.0 * dp * math.sin(u * math.pi)
+            self.swap_new_y_off = -8.0 * dp * math.sin(max(0.0, (u - 0.1) / 0.9) * math.pi)
             self.dir = self.swap_old_dir
             self.state = "hiss"
             self.frame = min(3, int(u * 4.0))
-        elif t < 2.35:
-            # Beat 3: Mutual arched-back hiss standoff (hiss f05..f08 loop + tense vibration)
-            u = (t - 1.15) / 1.20
-            shudder = 1.8 * dp * math.sin(t * 28.0)
-            old_base = self.swap_old_x0 - self.swap_old_dir * (18.0 * dp)
-            new_base = self.swap_new_x0 - self.swap_new_dir * (6.0 * dp)
-            self.x = max(float(self.edge_x0), min(float(self.edge_x1), old_base + shudder))
-            self.swap_x = new_base - shudder
+        elif t < 2.45:
+            # Beat 3: Expressive standoff feints (forward paw swipe -> counter step -> tense coil)
+            u = (t - 1.20) / 1.25
+            old_base = self.swap_old_x0 - self.swap_old_dir * (20.0 * dp)
+            new_base = self.swap_new_x0 - self.swap_new_dir * (8.0 * dp)
+            if u < 0.38:
+                su = u / 0.38
+                s_curve = math.sin(su * math.pi)
+                new_step = self.swap_new_dir * (12.0 * dp * s_curve)
+                old_step = -self.swap_old_dir * (7.0 * dp * s_curve)
+                self.swap_new_y_off = -5.5 * dp * s_curve
+                self.swap_old_y_off = 0.0
+            elif u < 0.74:
+                su = (u - 0.38) / 0.36
+                s_curve = math.sin(su * math.pi)
+                old_step = self.swap_old_dir * (10.0 * dp * s_curve)
+                new_step = -self.swap_new_dir * (4.0 * dp * s_curve)
+                self.swap_old_y_off = -4.5 * dp * s_curve
+                self.swap_new_y_off = 1.5 * dp * s_curve
+            else:
+                cu = (u - 0.74) / 0.26
+                old_step = 0.0
+                new_step = -self.swap_new_dir * (6.0 * dp * cu)
+                self.swap_new_y_off = 2.5 * dp * math.sin(cu * math.pi)
+                self.swap_old_y_off = 0.0
+            self.x = max(float(self.edge_x0), min(float(self.edge_x1), old_base + old_step))
+            self.swap_x = new_base + new_step
             self.dir = self.swap_old_dir
             self.state = "hiss"
-            self.frame = 4 + (int((t - 1.15) * 10.0) % 4)
-        elif t < 3.20:
-            # Beat 4: New cat lunges forward; old cat backsteps while arched, then turns & flees!
-            u = (t - 2.35) / 0.85
-            lunge_u = min(1.0, u * 1.45)
+            self.frame = 4 + (int((t - 1.20) * 11.0) % 4)
+        elif t < 3.25:
+            # Beat 4: New cat decisive pounce lunge; old cat arched backstep hop -> turns tail & flees!
+            u = (t - 2.45) / 0.80
+            lunge_u = min(1.0, u * 1.48)
             ease = 1.0 - (1.0 - lunge_u) ** 2
-            start_nx = self.swap_new_x0 - self.swap_new_dir * (6.0 * dp)
+            start_nx = self.swap_new_x0 - self.swap_new_dir * (14.0 * dp)
             self.swap_x = start_nx + (self.swap_old_x0 - start_nx) * ease
-            self.swap_new_y_off = -10.0 * dp * math.sin(lunge_u * math.pi)
+            self.swap_new_y_off = -16.0 * dp * math.sin(lunge_u * math.pi)
 
-            if u < 0.30:
-                # KuroCat-style arched backstep retreat before turning tail!
-                bu = u / 0.30
+            if u < 0.28:
+                bu = u / 0.28
                 self.state = "hiss"
                 self.frame = max(1, 3 - int(bu * 2.5))
                 self.dir = self.swap_old_dir
-                self.x += self.swap_old_flee_dir * 75.0 * dp * dt
-                self.swap_old_y_off = -8.0 * dp * math.sin(bu * math.pi)
+                self.x += self.swap_old_flee_dir * 86.0 * dp * dt
+                self.swap_old_y_off = -10.0 * dp * math.sin(bu * math.pi)
             else:
                 if self.state != "crawl":
                     self.enter_state("crawl")
                 self.dir = self.swap_old_flee_dir
-                flee_u = (u - 0.30) / 0.70
-                self.x += self.swap_old_flee_dir * 250.0 * dp * dt
-                if flee_u > 0.55:
-                    drop_u = (flee_u - 0.55) / 0.45
-                    self.swap_old_y_off = 96.0 * dp * (drop_u * drop_u)
+                flee_u = (u - 0.28) / 0.72
+                self.x += self.swap_old_flee_dir * 270.0 * dp * dt
+                if flee_u > 0.50:
+                    drop_u = (flee_u - 0.50) / 0.50
+                    self.swap_old_y_off = 110.0 * dp * (drop_u * drop_u)
                 else:
                     self.swap_old_y_off = 0.0
-        elif t < 3.65:
-            # Beat 5: New cat smoothly lowers its arched spine & hackles back to normal!
+        elif t < 3.70:
+            # Beat 5: Victorious new cat smoothly deflates its puffed spine & hackles back to normal!
             self.swap_x = self.swap_old_x0
             self.swap_new_y_off = 0.0
-            self.swap_old_y_off = 120.0 * dp
+            self.swap_old_y_off = 130.0 * dp
         else:
             # Swap complete!
             self.cfg.breed = self.swap_new_breed
@@ -463,16 +488,16 @@ class WindowGardenerEngine:
         t = self.swap_t
         dp = self.dpi / 96.0
         # Draw old cat on hwnd_sprite (hide once fallen below screen)
-        if t < 3.20:
+        if t < 3.25:
             sx, sy, sw, sh = self._compute_position()
             sy += int(round(self.swap_old_y_off))
             old_bmp = self._current_bitmap()
             old_bubble = None
-            if 0.65 <= t < 1.15:
+            if 0.50 <= t < 1.20:
                 old_bubble = self.decor_assets.scaled_bubbles.get("shock")
-            elif 1.15 <= t < 2.35:
-                old_bubble = self.decor_assets.scaled_bubbles.get("hiss2" if int((t - 1.15) * 2.5) % 2 == 0 else "hiss1")
-            elif 2.35 <= t < 2.75:
+            elif 1.20 <= t < 2.45:
+                old_bubble = self.decor_assets.scaled_bubbles.get("hiss2" if int((t - 1.20) * 2.5) % 2 == 0 else "hiss1")
+            elif 2.45 <= t < 2.85:
                 old_bubble = self.decor_assets.scaled_bubbles.get("shock")
             if old_bubble:
                 bob = int(round(math.sin(t * 15.0) * 3.0 * dp))
@@ -486,25 +511,25 @@ class WindowGardenerEngine:
 
         # Draw new cat on hwnd_swap
         if self.swap_sprites:
-            if t < 0.45:
+            if t < 0.42:
                 n_act = "crawl"
                 n_idx = int(t * 14.0) % 4
-            elif t < 0.65:
+            elif t < 0.68:
                 n_act = "tend"
-                n_idx = min(3, int((t - 0.45) / 0.20 * 3) + 1)
-            elif t < 1.15:
+                n_idx = min(3, int((t - 0.42) / 0.26 * 3) + 1)
+            elif t < 1.20:
                 n_act = "hiss"
-                u = max(0.0, (t - 0.72) / 0.43)
+                u = max(0.0, (t - 0.72) / 0.48)
                 n_idx = min(3, int(u * 4.0))
-            elif t < 2.35:
+            elif t < 2.45:
                 n_act = "hiss"
-                n_idx = 4 + (int((t - 1.15) * 10.0) % 4)
-            elif t < 3.20:
+                n_idx = 4 + (int((t - 1.20) * 11.0) % 4)
+            elif t < 3.25:
                 n_act = "hiss"
-                n_idx = 4 + (int((t - 2.35) * 12.0) % 4)
+                n_idx = 4 + (int((t - 2.45) * 12.0) % 4)
             else:
-                # Beat 5: Smoothly un-arch spine (f04 -> f03 -> f02 -> f01 -> idle)
-                ru = (t - 3.20) / 0.45
+                # Beat 5: Smoothly deflate puffed spine (f04 -> f03 -> f02 -> f01 -> idle)
+                ru = (t - 3.25) / 0.45
                 if ru < 0.80:
                     n_act = "hiss"
                     n_idx = max(0, 3 - int((ru / 0.80) * 4.0))
@@ -517,7 +542,7 @@ class WindowGardenerEngine:
             nx = int(round(self.swap_x - nbmp.w / 2.0))
             ny = int(round(self.edge_y - nbmp.h + self.swap_new_y_off))
             new_bubble = None
-            if 1.00 <= t < 2.85:
+            if 1.00 <= t < 2.95:
                 new_bubble = self.decor_assets.scaled_bubbles.get("hiss1" if int((t - 1.00) * 2.6) % 2 == 0 else "hiss2")
             if new_bubble:
                 bob = int(round(math.cos(t * 15.0) * 3.0 * dp))
@@ -726,7 +751,11 @@ class WindowGardenerEngine:
         elif not left and not room_r and room_l:
             left = True
         elif not room_l and not room_r:
-            left = (hr.left - wa.left) > (wa.right - hr.right)
+            diff = (hr.left - wa.left) - (wa.right - hr.right)
+            if abs(diff) > 8 * dp:
+                left = diff > 0
+            else:
+                left = abs(self.x - hr.left) <= abs(self.x - hr.right)
 
         grip_in = max(2, min(ww - 2, int(round(ww * 0.085))))
         off = (ww - grip_in) if left else grip_in
@@ -813,9 +842,12 @@ class WindowGardenerEngine:
         return (sx - pad <= cx <= sx + sw + pad) and (sy - pad <= cy <= sy + sh + pad)
 
     def _choose_idle_action(self):
-        if self.job or self.hovering or self.pet_kind or self.swap_active:
+        if self.job or self.hovering or self.pet_kind or self.swap_active or self.walk_home:
             return
         now = self.now()
+        if not self.target and self.go_home_at:
+            self.next_idle_action = now + 800
+            return
         if self.state in ("rest", "loaf", "knead"):
             self.next_idle_action = now + random.randint(3500, 7500)
             return
@@ -1181,7 +1213,7 @@ class WindowGardenerEngine:
             elif self.state == "loaf" and now >= self.loaf_until:
                 self.enter_state("stretch" if random.randint(0, 9) < 5 else "idle")
                 self.next_idle_action = now + random.randint(3500, 7000)
-            if self.state == "crawl" and not self.hovering and not self.climb_up:
+            if self.state == "crawl" and not self.hovering and not self.climb_up and not self.walk_home:
                 self.x += self.dir * self.walk_speed * dp * dt
                 if self.x >= self.edge_x1:
                     self.x = float(self.edge_x1)
@@ -1189,7 +1221,7 @@ class WindowGardenerEngine:
                 if self.x <= self.edge_x0:
                     self.x = float(self.edge_x0)
                     self.dir = 1
-            elif self.state == "idle" and now > self.next_idle_action:
+            elif self.state == "idle" and now > self.next_idle_action and not self.walk_home:
                 self._choose_idle_action()
 
         # Return-to-window climb chain
@@ -1201,47 +1233,70 @@ class WindowGardenerEngine:
                 self.home_win = hw
                 if hw:
                     hr = get_visual_rect(hw)
-                    want_left = self.x < (hr.left + hr.right) / 2.0
-                    plan = self._plan_climb_side(hw, want_left)
+                    if hr:
+                        want_left = abs(self.x - hr.left) <= abs(self.x - hr.right)
+                        plan = self._plan_climb_side(hw, want_left)
+                    else:
+                        plan = None
                     if plan:
                         self.side_x, self.climb_want_left = plan
-                        self.climb_replan_at = now + 200
+                        self.climb_replan_at = now + 220
                         self.walk_home = True
                         self.go_home_at = 0
                     else:
-                        self.go_home_at = now + 2000
+                        self.go_home_at = now + 1500
                 else:
-                    self.go_home_at = now + 2500
+                    self.go_home_at = now + 1800
 
-            if self.walk_home and self.home_win:
-                if now >= self.climb_replan_at:
-                    self.climb_replan_at = now + 200
-                    plan = self._plan_climb_side(self.home_win, self.climb_want_left)
-                    if plan:
-                        self.side_x, self.climb_want_left = plan
-                d = self.side_x - self.x
-                if abs(d) > int(9 * dp):
-                    if self.state != "crawl":
-                        self.enter_state("crawl")
-                    self.dir = 1 if d > 0 else -1
-                else:
+            if self.walk_home:
+                if not self.home_win or not self._is_valid_target(self.home_win):
+                    # Target disappeared while walking back -> re-pick immediately
                     self.walk_home = False
-                    self.climb_up = True
-                    self.climb_t = 0.0
-                    self.climb_y0 = float(self.edge_y)
-                    hr = get_visual_rect(self.home_win)
-                    self.climb_y1 = float(hr.top + self.sprites.wall_top_paw_drop)
-                    self.climb_grab_y = min(float(hr.bottom), self.climb_y0)
-                    self.climb_leap = 0.58 if (self.climb_y0 - self.climb_grab_y) > 18 * dp else 0.0
-                    dy = abs(self.climb_y1 - self.climb_grab_y)
-                    self.climb_dur = 0.55 + dy / (150.0 * dp)
-                    self.climb_mirror = not self.climb_want_left
-                    inset = int(26 * dp)
-                    self.climb_land_x = float(hr.left + inset) if self.climb_want_left else float(hr.right - inset)
-                    self.climb_ledge_y = float(hr.top)
-                    self.x = self.side_x
-                    self.climb_replan_at = now + 200
-                    self.enter_state("leap" if self.climb_leap > 0 else "wall")
+                    self.home_win = None
+                    self.go_home_at = now
+                else:
+                    if now >= self.climb_replan_at:
+                        self.climb_replan_at = now + 220
+                        plan = self._plan_climb_side(self.home_win, self.climb_want_left)
+                        if plan:
+                            # Keep side stable unless room completely vanished; update x smoothly
+                            self.side_x, self.climb_want_left = plan
+                    d = self.side_x - self.x
+                    snap_thresh = max(9.0 * dp, self.walk_speed * 1.65 * dp * dt * 1.5)
+                    if abs(d) > snap_thresh:
+                        if not self.hovering:
+                            if self.state != "crawl":
+                                self.enter_state("crawl")
+                            self.dir = 1 if d > 0 else -1
+                            prev_x = self.x
+                            wa = get_work_area()
+                            step = self.dir * self.walk_speed * 1.65 * dp * dt
+                            self.x = max(float(wa.left + 2 * dp), min(float(wa.right - 2 * dp), self.x + step))
+                            if (prev_x - self.side_x) * (self.x - self.side_x) <= 0:
+                                self.x = self.side_x
+                    if abs(self.side_x - self.x) <= snap_thresh:
+                        hr = get_visual_rect(self.home_win)
+                        if not hr:
+                            self.walk_home = False
+                            self.home_win = None
+                            self.go_home_at = now + 400
+                        else:
+                            self.walk_home = False
+                            self.climb_up = True
+                            self.climb_t = 0.0
+                            self.climb_y0 = float(self.edge_y)
+                            self.climb_y1 = float(hr.top + self.sprites.wall_top_paw_drop)
+                            self.climb_grab_y = min(float(hr.bottom), self.climb_y0)
+                            self.climb_leap = 0.45 if (self.climb_y0 - self.climb_grab_y) > 18 * dp else 0.0
+                            dy = abs(self.climb_y1 - self.climb_grab_y)
+                            self.climb_dur = 0.42 + dy / (215.0 * dp)
+                            self.climb_mirror = not self.climb_want_left
+                            inset = int(26 * dp)
+                            self.climb_land_x = float(hr.left + inset) if self.climb_want_left else float(hr.right - inset)
+                            self.climb_ledge_y = float(hr.top)
+                            self.x = self.side_x
+                            self.climb_replan_at = now + 220
+                            self.enter_state("leap" if self.climb_leap > 0 else "wall")
 
         if self.climb_up:
             if now >= self.climb_replan_at and self.home_win:
@@ -1364,7 +1419,7 @@ class WindowGardenerEngine:
                     if self.job == 1:
                         goal = px - self._water_stand_dx()
                     elif self.job == 5:
-                        goal = px - 22.0 * dp
+                        goal = px - 25.0 * dp
                     else:
                         goal = px + 13.0 * dp
                     goal = max(float(self.edge_x0), min(float(self.edge_x1), goal))
@@ -1434,7 +1489,7 @@ class WindowGardenerEngine:
                 self.force_y_active = False
                 self.enter_state("land")
                 if not self.target:
-                    self.go_home_at = now + random.randint(3200, 5400)
+                    self.go_home_at = now + random.randint(1200, 2200)
 
         sx, sy, sw, sh = self._compute_position()
         in_transit = self.dragging or self.drop_falling or self.walk_home or self.climb_up or self.state in ("fall", "land")
