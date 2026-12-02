@@ -125,7 +125,7 @@ class CatSimulation(
         }
     }
 
-    fun onDragStart(nowMs: Long) {
+    fun onDragStart() {
         dragging = true
         falling = false
         climbingBack = false
@@ -477,6 +477,7 @@ class CatSimulation(
                     swapX += swapDir * 86f * density * dt
                 } else {
                     swapStage = 1
+                    swapStartMs = nowMs
                     swapState = "hiss"
                     swapFrame = 0
                     swapBubble = "hiss1"
@@ -485,7 +486,7 @@ class CatSimulation(
                 }
             }
             1 -> { // Mutual bristling & hiss bubbles!
-                if (elapsed > 2100L) {
+                if (elapsed > 1800L) {
                     swapStage = 2
                     swapBubble = "hiss2"
                     catBubble = "hiss1"
@@ -494,7 +495,7 @@ class CatSimulation(
             2 -> { // Lunge drive-off
                 swapX += swapDir * 115f * density * dt
                 x += swapDir * 135f * density * dt
-                if (elapsed > 3300L || x <= edgeX0 - 12f || x >= edgeX1 + 12f) {
+                if (elapsed > 2700L || x <= edgeX0 - 12f || x >= edgeX1 + 12f) {
                     swapCallback?.invoke()
                     swapCallback = null
                     x = swapX.coerceIn(edgeX0, edgeX1)

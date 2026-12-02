@@ -439,7 +439,6 @@ class CatOverlayService : Service() {
                 garden = gardenSim,
                 assets = plantAssets,
                 catLx = if (catOnSill) catSim.x else null,
-                catMoving = catOnSill && (catSim.state == "crawl" || catSim.swapActive),
                 activeJob = catSim.job,
                 activeJobPlant = catSim.jobPlant
             )
@@ -496,7 +495,7 @@ class CatOverlayService : Service() {
                     prevRawY = event.rawY
                     if (!isDragGesture && (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)) {
                         isDragGesture = true
-                        catSim.onDragStart(SystemClock.uptimeMillis())
+                        catSim.onDragStart()
                     }
                     if (isDragGesture) {
                         catSim.onDragMove(dx, dy)

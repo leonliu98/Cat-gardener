@@ -88,14 +88,14 @@ class CatAndGardenSimulationTest {
         sim.resetScene(sillYPos = 300f, x0 = 40f, x1 = 360f, screenFloorY = 700f, totalW = 400f, nowMs = 1000L)
 
         // Drag onto floor and release -> fall then wall climb back onto sill
-        sim.onDragStart(1100L)
+        sim.onDragStart()
         assertTrue(sim.dragging)
         sim.onDragMove(-120f, 320f)
         sim.onDragEnd(1f, 1200L)
         assertTrue(sim.falling)
 
         var t = 1200L
-        repeat(160) {
+        repeat(210) {
             t += 30L
             sim.step(0.03f, t, 1f, 20f, 18f)
         }
@@ -107,7 +107,7 @@ class CatAndGardenSimulationTest {
         var committed = false
         sim.startSwapDuel(t) { committed = true }
         assertTrue(sim.swapActive)
-        repeat(150) {
+        repeat(240) {
             t += 30L
             sim.step(0.03f, t, 1f, 20f, 18f)
         }

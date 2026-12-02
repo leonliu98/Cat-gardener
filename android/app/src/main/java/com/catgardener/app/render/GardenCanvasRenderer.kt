@@ -47,7 +47,6 @@ object GardenCanvasRenderer {
         garden: GardenSimulation,
         assets: PlantAndDecorAssets,
         catLx: Float?,
-        catMoving: Boolean,
         activeJob: Int,
         activeJobPlant: Int
     ) {

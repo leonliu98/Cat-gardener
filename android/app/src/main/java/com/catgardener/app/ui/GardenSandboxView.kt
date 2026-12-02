@@ -246,7 +246,6 @@ class GardenSandboxView @JvmOverloads constructor(
                 garden = gardenSim,
                 assets = plantAssets,
                 catLx = if (catOnSill) catSim.x - winLeft else null,
-                catMoving = catOnSill && (catSim.state == "crawl" || catSim.swapActive),
                 activeJob = catSim.job,
                 activeJobPlant = catSim.jobPlant
             )
@@ -297,7 +296,7 @@ class GardenSandboxView @JvmOverloads constructor(
                 prevY = event.y
                 if (!draggingCat && (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)) {
                     draggingCat = true
-                    catSim.onDragStart(now)
+                    catSim.onDragStart()
                 }
                 if (draggingCat) {
                     catSim.onDragMove(dx, dy)
