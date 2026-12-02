@@ -121,6 +121,10 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     var fertBurstPlantIdx = -1
     var harvestBurstPlantIdx = -1
     var pondSplashX = -1f
+    var pondWakeX = -1f
+    var pondWakeStrength = 0f
+    private var pondPrevCatLx: Float? = null
+    private var pondStepAcc = 0f
     private var bitAcc = 0f
     private var fertAcc = 0f
     private var harvestAcc = 0f
@@ -285,7 +289,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     }
 
     fun advancePond(
-        dt: Float,
+        rawDt: Float,
         W: Int,
         H: Int,
         density: Float,
@@ -295,9 +299,13 @@ class GardenSimulation(private val rng: Random = Random.Default) {
         catLx: Float?,
         catMoving: Boolean
     ) {
+        val dt = rawDt.coerceIn(0.001f, 0.045f)
         val bottomInset = max(2f, 2f * density)
         val pondH = max(18f * density, (24f + 10f * lawn) * density)
         val waterTop = H - bottomInset - pondH
+        val effBand = max(320f * density, bandWidthPx)
+
+        pondWakeStrength *= exp(-dt * 2.2f)
 
         for (f in fishes) {
             if (f.caught > 0f) {
@@ -306,7 +314,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                     f.u = if (rng.nextBoolean()) 0.07f else 0.93f
                     f.dir = if (f.u < 0.5f) 1 else -1
                     f.face = f.dir.toFloat()
-                    f.vx = f.dir * f.speed * 0.6f
+                    f.vx = (f.dir * 18f * density) / effBand
                     f.depth = 0.26f + rng.nextFloat() * 0.52f
                     f.targetDepth = f.depth
                 }
@@ -318,21 +326,22 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             } else if (f.pauseT > 0f) {
                 f.pauseT = max(0f, f.pauseT - dt)
             } else if (rng.nextFloat() < dt * 0.42f) {
-                if (rng.nextFloat() < 0.35f) f.pauseT = 0.55f + rng.nextFloat() * 0.80f
+                if (rng.nextFloat() < 0.35f) f.pauseT = 0.65f + rng.nextFloat() * 0.80f
                 if (rng.nextFloat() < 0.45f) f.targetDepth = 0.22f + rng.nextFloat() * 0.58f
             }
 
-            // Kick-and-glide swim velocity + smooth heading turn & gentle vertical gliding
-            val spdMul = if (f.scared > 0f) 2.65f else 1.0f
-            val glide = if (f.scared > 0f) 1f else (0.45f + 0.55f * max(0f, sin(f.phase + swayTime * 2.5f)))
-            val targetVx = if (f.pauseT > 0f) 0f else (f.dir * f.speed * spdMul * glide)
-            val ease = min(1f, dt * if (f.scared > 0f) 9.0f else 4.2f)
-            f.vx += (targetVx - f.vx) * ease
+            // Width-independent dp/s cruising velocity + kick-and-glide + graceful U-turn
+            val baseDpS = 14f + ((f.speed - 0.020f) / 0.024f).coerceIn(0f, 1f) * 16f
+            val spdMul = if (f.scared > 0f) 1.65f else 1.0f
+            val glide = if (f.scared > 0f) 1f else (0.48f + 0.52f * max(0f, sin(f.phase + swayTime * 2.3f)))
+            val targetUVx = if (f.pauseT > 0f) 0f else ((f.dir * baseDpS * density * spdMul * glide) / effBand)
+            val ease = min(1f, dt * if (f.scared > 0f) 6.5f else 3.8f)
+            f.vx += (targetUVx - f.vx) * ease
 
-            val turnRate = if (f.scared > 0f) 10.5f else 4.8f
+            val turnRate = if (f.scared > 0f) 6.5f else 3.2f
             f.face = (f.face + (f.dir.toFloat() - f.face) * min(1f, dt * turnRate)).coerceIn(-1f, 1f)
             f.u += f.vx * dt
-            f.depth = (f.depth + (f.targetDepth - f.depth) * min(1f, dt * 1.4f) + sin(f.phase + swayTime * 1.8f) * 0.024f * dt).coerceIn(0.20f, 0.84f)
+            f.depth = (f.depth + (f.targetDepth - f.depth) * min(1f, dt * 1.3f) + sin(f.phase + swayTime * 1.7f) * 0.020f * dt).coerceIn(0.20f, 0.84f)
 
             if (f.u <= 0.09f && f.dir < 0) {
                 f.dir = 1
@@ -350,29 +359,55 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 f.vx = -abs(f.vx) * 0.5f
                 f.dir = -1
             }
-            f.tailPhase += dt * (4.2f + abs(f.vx) * 260f + if (f.scared > 0f) 11f else 0f)
+            val pxVxDp = abs(f.vx) * effBand / max(0.5f, density)
+            f.tailPhase += dt * (4.0f + pxVxDp * 0.16f + if (f.scared > 0f) 4.5f else 0f)
         }
 
         if (catLx != null && catLx > 0f && catLx < W) {
-            if (job == 12 && (catFrame == 1 || catFrame == 3) && rng.nextFloat() < dt * 14f) {
-                val rx = (catLx + (rng.nextFloat() - 0.5f) * 26f * density).coerceIn(6f, max(7f, W - 6f))
-                val ry = waterTop + (3f + rng.nextFloat() * 7f) * density
-                ripples.add(PondRipple(rx, ry, 2.5f * density, (16f + rng.nextFloat() * 10f) * density, 0.78f, 0.78f))
-                spawnSplash(rx, waterTop + 2f * density, density, 3)
-            } else if (job == 10 && catFrame == 1 && rng.nextFloat() < dt * 10f) {
-                val rx = (catLx + (rng.nextFloat() - 0.5f) * 24f * density).coerceIn(6f, max(7f, W - 6f))
-                val ry = waterTop + (3f + rng.nextFloat() * 6f) * density
-                ripples.add(PondRipple(rx, ry, 2f * density, (14f + rng.nextFloat() * 8f) * density, 0.72f, 0.72f))
-                spawnSplash(rx, waterTop + 2f * density, density, 2)
-            } else if (catMoving && rng.nextFloat() < dt * 5f) {
-                ripples.add(PondRipple(catLx, waterTop + 4f * density, 2f * density, 14f * density, 0.65f, 0.65f))
+            val prevX = pondPrevCatLx
+            val stepD = if (prevX != null) abs(catLx - prevX) else 0f
+            pondPrevCatLx = catLx
+
+            if (job == 12 && (catFrame == 1 || catFrame == 3)) {
+                pondWakeX = catLx
+                pondWakeStrength = 1f
+                if (rng.nextFloat() < dt * 14f) {
+                    val rx = (catLx + (rng.nextFloat() - 0.5f) * 26f * density).coerceIn(6f, max(7f, W - 6f))
+                    val ry = waterTop + (3f + rng.nextFloat() * 7f) * density
+                    ripples.add(PondRipple(rx, ry, 2.5f * density, (16f + rng.nextFloat() * 10f) * density, 0.85f, 0.85f))
+                    spawnSplash(rx, waterTop + 2f * density, density, 3)
+                }
+            } else if (job == 10 && catFrame == 1) {
+                pondWakeX = catLx
+                pondWakeStrength = 1f
+                if (rng.nextFloat() < dt * 10f) {
+                    val rx = (catLx + (rng.nextFloat() - 0.5f) * 24f * density).coerceIn(6f, max(7f, W - 6f))
+                    val ry = waterTop + (3f + rng.nextFloat() * 6f) * density
+                    ripples.add(PondRipple(rx, ry, 2f * density, (14f + rng.nextFloat() * 8f) * density, 0.78f, 0.78f))
+                    spawnSplash(rx, waterTop + 2f * density, density, 2)
+                }
+            } else if (catMoving || stepD > 0.4f * density) {
+                pondWakeX = catLx
+                pondWakeStrength = max(pondWakeStrength, (0.35f + stepD / max(1f, 8f * density)).coerceIn(0f, 1f))
+                pondStepAcc += max(stepD, if (catMoving) 18f * density * dt else 0f)
+                if (pondStepAcc >= 13f * density) {
+                    pondStepAcc = 0f
+                    val rx = (catLx + (rng.nextFloat() - 0.5f) * 10f * density).coerceIn(6f, max(7f, W - 6f))
+                    val ry = waterTop + (3.5f + rng.nextFloat() * 4.5f) * density
+                    ripples.add(PondRipple(rx, ry, 2.2f * density, (17f + rng.nextFloat() * 7f) * density, 0.90f, 0.90f))
+                    spawnSplash(rx, waterTop + 2f * density, density, 2)
+                }
             }
+        } else {
+            pondPrevCatLx = null
         }
 
         if (pondSplashX >= 0f) {
             val sx = pondSplashX.coerceIn(4f, max(5f, W - 4f))
+            pondWakeX = sx
+            pondWakeStrength = 1f
             spawnSplash(sx, waterTop + 2f * density, density, 10)
-            ripples.add(PondRipple(sx, waterTop + 5f * density, 3f * density, 26f * density, 0.90f, 0.90f))
+            ripples.add(PondRipple(sx, waterTop + 5f * density, 3f * density, 26f * density, 0.92f, 0.92f))
             pondSplashX = -1f
         }
 
@@ -396,7 +431,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 rp.r = rp.maxR * (0.2f + 0.8f * t)
             }
         }
-        while (ripples.size > 28) ripples.removeAt(0)
+        while (ripples.size > 32) ripples.removeAt(0)
     }
 
     fun rebuildGrassGeometry(W: Int, H: Int, density: Float, lawn: Float, snow: Boolean) {

@@ -406,7 +406,7 @@ class CatOverlayService : Service() {
             val geom = edgeGeometry(e)
             val span = geom[4]
             val isCatHere = (e == activeEdge) && !catSim.dragging && !catSim.falling && !catSim.climbingBack && cfg.showGarden
-            val catMoving = isCatHere && (catSim.state == "crawl" || catSim.swapActive)
+            val catMoving = isCatHere && (catSim.state in setOf("crawl", "land", "leap") || catSim.swapActive)
             val catLx = if (isCatHere) catSim.x else 0f
 
             if (cfg.pondMode) {

@@ -210,7 +210,7 @@ class GardenSandboxView @JvmOverloads constructor(
         val winLeft = 12f * density
         val stripW = max(60, (width - 24f * density).roundToInt())
         val catOnSill = !catSim.dragging && !catSim.falling && !catSim.climbingBack && cfg.showGarden
-        val catMoving = catOnSill && (catSim.state == "crawl" || catSim.swapActive)
+        val catMoving = catOnSill && (catSim.state in setOf("crawl", "land", "leap") || catSim.swapActive)
         val catLx = if (catOnSill) catSim.x - winLeft else null
         if (cfg.pondMode) {
             primaryGarden.swayTime += dt

@@ -104,44 +104,44 @@ object GardenCanvasRenderer {
         val pondH = max(18f * density, (24f + 10f * lawn) * density)
         val yTop = max(4f, floorY - pondH)
 
-        // 1) Grassy/snowy bank rim + translucent wave pond body
-        moundPath.reset()
+        // 1) Pure sunlit pond water wave + cat wading wake perturbation (no green top border!)
         capPath.reset()
-        val rimOffset = 3.5f * density
-        moundPath.moveTo(0f, H.toFloat())
         capPath.moveTo(0f, yTop)
+        val hasWake = garden.pondWakeStrength > 0.02f && garden.pondWakeX in 0f..W.toFloat()
+        val sigmaW = max(12f, 34f * density)
         var x = 0f
         while (x <= W) {
-            val wy = yTop + sin(x * 0.045f + garden.swayTime * 2.4f) * 1.2f * density +
-                cos(x * 0.09f - garden.swayTime * 1.6f) * 0.6f * density
-            if (x == 0f) {
-                moundPath.lineTo(0f, wy - rimOffset)
-            } else {
-                moundPath.lineTo(x, wy - rimOffset)
+            var wy = yTop + sin(x * 0.045f + garden.swayTime * 2.2f) * 1.1f * density +
+                cos(x * 0.09f - garden.swayTime * 1.5f) * 0.5f * density
+            if (hasWake) {
+                val dxW = x - garden.pondWakeX
+                val env = kotlin.math.exp(-(dxW * dxW) / (2f * sigmaW * sigmaW))
+                wy += 2.6f * density * garden.pondWakeStrength * env * cos(dxW / max(2f, 5.5f * density) - garden.swayTime * 10.5f)
             }
             capPath.lineTo(x, wy)
             x += 8f
         }
-        moundPath.lineTo(W.toFloat(), H.toFloat())
-        moundPath.close()
-        moundPaint.color = if (snowEnabled) 0xFFEBF3F9.toInt() else 0xFF72AC52.toInt()
-        moundPaint.alpha = 235
-        canvas.drawPath(moundPath, moundPaint)
-
         capPath.lineTo(W.toFloat(), H.toFloat())
         capPath.lineTo(0f, H.toFloat())
         capPath.close()
         moundPaint.color = if (snowEnabled) 0xCC70BCDE.toInt() else 0xCC62C8D6.toInt()
+        moundPaint.alpha = 218
         canvas.drawPath(capPath, moundPaint)
 
-        // Shimmering pond crest highlight
-        crestPaint.strokeWidth = max(1.5f, 1.8f * density)
+        // Sparkling translucent sunlit meniscus crest right at top surface
+        crestPaint.color = 0xFFE2FAFF.toInt()
+        crestPaint.strokeWidth = max(1.6f, 2.0f * density)
         val crestPath = Path()
         x = 6f * density
         var started = false
         while (x <= W - 6f * density) {
-            val wy = yTop + sin(x * 0.045f + garden.swayTime * 2.4f) * 1.2f * density +
-                cos(x * 0.09f - garden.swayTime * 1.6f) * 0.6f * density
+            var wy = yTop + sin(x * 0.045f + garden.swayTime * 2.2f) * 1.1f * density +
+                cos(x * 0.09f - garden.swayTime * 1.5f) * 0.5f * density
+            if (hasWake) {
+                val dxW = x - garden.pondWakeX
+                val env = kotlin.math.exp(-(dxW * dxW) / (2f * sigmaW * sigmaW))
+                wy += 2.6f * density * garden.pondWakeStrength * env * cos(dxW / max(2f, 5.5f * density) - garden.swayTime * 10.5f)
+            }
             if (!started) {
                 crestPath.moveTo(x, wy)
                 started = true
@@ -152,16 +152,21 @@ object GardenCanvasRenderer {
         }
         canvas.drawPath(crestPath, crestPaint)
 
-        // 2) Expanding concentric water ripples (under floating pads)
-        ripplePaint.strokeWidth = max(1.2f, 1.3f * density)
+        // 2) Expanding double-ring surface wake ripples (under floating pads)
+        ripplePaint.strokeWidth = max(1.2f, 1.4f * density)
         for (rp in garden.ripples) {
-            val a = (200f * (rp.life / max(0.01f, rp.maxLife)).coerceIn(0f, 1f)).toInt()
-            if (a <= 8) continue
+            val a = (215f * (rp.life / max(0.01f, rp.maxLife)).coerceIn(0f, 1f)).toInt()
+            if (a <= 10) continue
             ripplePaint.alpha = a
             canvas.drawOval(rp.x - rp.r, rp.y - rp.r * 0.34f, rp.x + rp.r, rp.y + rp.r * 0.34f, ripplePaint)
+            if (rp.r > 6f * density) {
+                ripplePaint.alpha = (a * 0.55f).toInt()
+                val ir = rp.r * 0.58f
+                canvas.drawOval(rp.x - ir, rp.y - ir * 0.34f, rp.x + ir, rp.y + ir * 0.34f, ripplePaint)
+            }
         }
 
-        // 3) Procedural spine-wave swimming fish (S-curve undulating body + continuous forked tail + fins)
+        // 3) Procedural spine-wave swimming fish with continuous smooth U-turn projection (no jump!)
         val bodyColors = intArrayOf(0xFFF67234.toInt(), 0xFF4AAEE8.toInt(), 0xFFF8D044.toInt(), 0xFFF8F4EE.toInt())
         val finColors = intArrayOf(0xFFFCC64E.toInt(), 0xFFB0EAFF.toInt(), 0xFFFFF4B0.toInt(), 0xFFEA423A.toInt())
         val profS = floatArrayOf(0.60f, 0.42f, 0.16f, -0.12f, -0.40f, -0.62f, -0.76f)
@@ -176,50 +181,47 @@ object GardenCanvasRenderer {
             val fy = yTop + 4f * density + f.depth * max(4f, pondH - 8f * density)
             val bCol = bodyColors[f.kind % bodyColors.size]
             val fCol = finColors[f.kind % finColors.size]
-            val absFace = max(0.28f, abs(f.face))
-            val faceSgn = if (f.face >= 0f) 1f else -1f
-            val bodyL = 12.5f * density * absFace
+            val proj = f.face.coerceIn(-1f, 1f)
+            val absP = abs(proj)
+            val bodyL = 12.5f * density * proj
             val bodyH = 3.2f * density
-            val amp = (if (f.scared > 0f) 2.8f else 1.75f) * density
+            val amp = (if (f.scared > 0f) 2.3f else 1.55f) * density
 
             for (i in 0..6) {
                 val k = i / 6f
-                sxPts[i] = cx + faceSgn * profS[i] * bodyL
+                sxPts[i] = cx + profS[i] * bodyL
                 syPts[i] = fy + amp * k.pow(1.45f) * sin(f.tailPhase - 3.3f * k)
                 srPts[i] = profW[i] * bodyH
             }
 
-            // Smooth S-curve continuous body path
             moundPath.reset()
             moundPath.moveTo(sxPts[0], syPts[0] - srPts[0])
             for (i in 1..6) moundPath.lineTo(sxPts[i], syPts[i] - srPts[i])
             for (i in 6 downTo 0) moundPath.lineTo(sxPts[i], syPts[i] + srPts[i])
             moundPath.close()
 
-            // Flowing forked tail curving gracefully from caudal waist
             val tx0 = sxPts[6]
             val ty0 = syPts[6]
             val tr0 = srPts[6]
             val tailW1 = amp * 1.10f * sin(f.tailPhase - 4.0f)
             val tailW2 = amp * 1.32f * sin(f.tailPhase - 4.5f)
-            val tailLen = 5.4f * density * absFace
-            val tailH = (4.1f * density) * (0.85f + 0.15f * absFace)
+            val tailLen = 5.4f * density * proj
+            val tailH = (4.0f * density) * (0.65f + 0.35f * absP)
             tailPath.reset()
             tailPath.moveTo(tx0, ty0 - tr0 * 0.9f)
-            tailPath.lineTo(tx0 - faceSgn * tailLen * 0.55f, fy + tailW1 - tailH * 0.65f)
-            tailPath.lineTo(tx0 - faceSgn * tailLen, fy + tailW2 - tailH)
-            tailPath.lineTo(tx0 - faceSgn * tailLen * 0.65f, fy + tailW1)
-            tailPath.lineTo(tx0 - faceSgn * tailLen, fy + tailW2 + tailH)
-            tailPath.lineTo(tx0 - faceSgn * tailLen * 0.55f, fy + tailW1 + tailH * 0.65f)
+            tailPath.lineTo(tx0 - tailLen * 0.55f, fy + tailW1 - tailH * 0.65f)
+            tailPath.lineTo(tx0 - tailLen, fy + tailW2 - tailH)
+            tailPath.lineTo(tx0 - tailLen * 0.65f, fy + tailW1)
+            tailPath.lineTo(tx0 - tailLen, fy + tailW2 + tailH)
+            tailPath.lineTo(tx0 - tailLen * 0.55f, fy + tailW1 + tailH * 0.65f)
             tailPath.lineTo(tx0, ty0 + tr0 * 0.9f)
             tailPath.close()
 
-            // Swept fluttering pectoral fin
             val finFlutter = sin(f.tailPhase * 0.9f + 1.2f) * 1.1f * density
             capPath.reset()
             capPath.moveTo(sxPts[2], syPts[2] + srPts[2] * 0.45f)
-            capPath.lineTo(sxPts[2] - faceSgn * 3.8f * density * absFace, syPts[2] + srPts[2] + 2.1f * density + finFlutter)
-            capPath.lineTo(sxPts[2] - faceSgn * 1.5f * density * absFace, syPts[2] + srPts[2] * 0.75f)
+            capPath.lineTo(sxPts[2] - 3.8f * density * proj, syPts[2] + srPts[2] + 2.1f * density + finFlutter)
+            capPath.lineTo(sxPts[2] - 1.5f * density * proj, syPts[2] + srPts[2] * 0.75f)
             capPath.close()
 
             outlinePaint.color = 0xFF304C6C.toInt()
@@ -240,27 +242,28 @@ object GardenCanvasRenderer {
             canvas.drawPath(moundPath, outlinePaint)
 
             if (f.kind == 3) {
-                // Kohaku koi signature vermilion back patch
                 particlePaint.color = fCol
                 particlePaint.alpha = 242
+                val rxM = max(1.6f, 3.2f * density * absP)
                 canvas.drawOval(
-                    sxPts[2] - 3.2f * density * absFace,
+                    sxPts[2] - rxM,
                     syPts[2] - 2.0f * density,
-                    sxPts[2] + 3.2f * density * absFace,
+                    sxPts[2] + rxM,
                     syPts[2] + 1.2f * density,
                     particlePaint
                 )
             }
 
-            // Sleek eye dot near head
-            particlePaint.color = 0xFF16181E.toInt()
-            particlePaint.alpha = 255
-            canvas.drawCircle(
-                sxPts[1] + faceSgn * 0.9f * density * absFace,
-                syPts[1] - srPts[1] * 0.25f,
-                max(1f, 0.85f * density),
-                particlePaint
-            )
+            if (absP >= 0.22f) {
+                particlePaint.color = 0xFF16181E.toInt()
+                particlePaint.alpha = 255
+                canvas.drawCircle(
+                    sxPts[1] + 0.9f * density * proj,
+                    syPts[1] - srPts[1] * 0.25f,
+                    max(1f, 0.85f * density),
+                    particlePaint
+                )
+            }
         }
         outlinePaint.color = 0xFF4A2E1E.toInt()
 

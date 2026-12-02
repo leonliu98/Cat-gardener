@@ -462,16 +462,20 @@ def draw_pond_strip(
     pond_h = int(28 * dp)
     y_top = sill_y - pond_h
 
-    # Grassy/snowy bank rim + translucent wave water body
+    # Clear sunlit pond water crest & dynamic surface wake wave (no green rim above water!)
     pts = []
-    for px in range(0, w + 1, 8):
-        wy = y_top + math.sin(px * 0.045 + sway_t * 2.4) * 1.4 * dp + math.cos(px * 0.09 - sway_t * 1.6) * 0.7 * dp
+    for px in range(0, w + 1, 6):
+        wy = y_top + math.sin(px * 0.045 + sway_t * 2.2) * 1.2 * dp + math.cos(px * 0.09 - sway_t * 1.5) * 0.6 * dp
+        if splash_xs:
+            for sx in splash_xs:
+                dx_w = (x0 + px) - sx
+                if abs(dx_w) < 90 * dp:
+                    env = math.exp(-(dx_w * dx_w) / (2.0 * (28.0 * dp) ** 2))
+                    wy += 2.2 * dp * env * math.cos(dx_w / (5.5 * dp) - sway_t * 9.0)
         pts.append((x0 + px, wy))
-    rim_poly = [(x0, sill_y)] + [(px, py - 3.6 * dp) for px, py in pts] + [(x1, sill_y)]
-    dr.polygon(rim_poly, fill=(235, 243, 250, 235) if snow else (114, 172, 82, 240))
     water_poly = [(x0, sill_y)] + pts + [(x1, sill_y)]
     dr.polygon(water_poly, fill=(104, 194, 226, 222) if snow else (88, 198, 214, 222))
-    dr.line(pts, fill=(214, 248, 255, 240), width=max(2, int(round(1.6 * dp))))
+    dr.line(pts, fill=(224, 250, 255, 245), width=max(2, int(round(2.0 * dp))))
 
     left_pad = int(26 * dp)
     band_w = max(80, w - left_pad - int(32 * dp))
@@ -500,23 +504,23 @@ def draw_pond_strip(
     prof_w = (0.22, 0.78, 1.00, 0.88, 0.56, 0.26, 0.22)
     ink = (36, 58, 88, 232)
     fin_ink = (48, 76, 108, 195)
+    # Smooth continuous heading across turn boundaries (never snaps at edges!)
     for i, (u0, dep, d0, spd, bcol, fcol, kind_f) in enumerate(fish_specs):
-        phase_u = (u0 + sway_t * spd * d0) % 2.0
-        u = phase_u if phase_u <= 1.0 else (2.0 - phase_u)
-        edge_dist = min(phase_u, abs(2.0 - phase_u), abs(1.0 - phase_u))
-        turn_squash = min(1.0, max(0.32, edge_dist * 6.5))
-        fdir = 1.0 if phase_u <= 1.0 else -1.0
-        fx = x0 + left_pad + (0.06 + 0.88 * u) * band_w
-        fy = y_top + 4 * dp + dep * (pond_h - 8 * dp) + math.sin(sway_t * 2.0 + i * 1.7) * 1.4 * dp
-        bl = 13.5 * dp * turn_squash
+        ang_u = sway_t * spd * d0 + u0 * math.pi
+        u = 0.5 + 0.44 * math.sin(ang_u)
+        proj = math.cos(ang_u)  # continuous -1..+1 sinusoidal horizontal velocity -> zero teleport!
+        abs_p = abs(proj)
+        fx = x0 + left_pad + u * band_w
+        fy = y_top + 4 * dp + dep * (pond_h - 8 * dp) + math.sin(sway_t * 1.8 + i * 1.7) * 1.4 * dp
+        bl = 13.5 * dp * proj
         bh = 3.5 * dp
         amp = 2.0 * dp
-        t_ph = sway_t * 7.8 + i * 1.4
+        t_ph = sway_t * (5.2 + 3.2 * abs_p) + i * 1.4
 
         sp_pts = []
         for idx_s in range(7):
             k = idx_s / 6.0
-            sx_k = fx + fdir * prof_s[idx_s] * bl
+            sx_k = fx + prof_s[idx_s] * bl
             sy_k = fy + amp * (k ** 1.45) * math.sin(t_ph - 3.3 * k)
             sp_pts.append((sx_k, sy_k, prof_w[idx_s] * bh))
 
@@ -525,31 +529,33 @@ def draw_pond_strip(
         tx0, ty0, tr0 = sp_pts[-1]
         tw1 = amp * 1.10 * math.sin(t_ph - 4.0)
         tw2 = amp * 1.32 * math.sin(t_ph - 4.5)
-        tlen = 5.8 * dp * turn_squash
-        th = 4.4 * dp
+        tlen = 5.8 * dp * proj
+        th = 4.4 * dp * (0.65 + 0.35 * abs_p)
         tail_poly = [
             (tx0, ty0 - tr0 * 0.9),
-            (tx0 - fdir * tlen * 0.55, fy + tw1 - th * 0.65),
-            (tx0 - fdir * tlen, fy + tw2 - th),
-            (tx0 - fdir * tlen * 0.65, fy + tw1),
-            (tx0 - fdir * tlen, fy + tw2 + th),
-            (tx0 - fdir * tlen * 0.55, fy + tw1 + th * 0.65),
+            (tx0 - tlen * 0.55, fy + tw1 - th * 0.65),
+            (tx0 - tlen, fy + tw2 - th),
+            (tx0 - tlen * 0.65, fy + tw1),
+            (tx0 - tlen, fy + tw2 + th),
+            (tx0 - tlen * 0.55, fy + tw1 + th * 0.65),
             (tx0, ty0 + tr0 * 0.9),
         ]
         pec_poly = [
             (sp_pts[2][0], sp_pts[2][1] + sp_pts[2][2] * 0.45),
-            (sp_pts[2][0] - fdir * 4.0 * dp * turn_squash, sp_pts[2][1] + sp_pts[2][2] + 2.4 * dp),
-            (sp_pts[2][0] - fdir * 1.6 * dp * turn_squash, sp_pts[2][1] + sp_pts[2][2] * 0.75),
+            (sp_pts[2][0] - 4.0 * dp * proj, sp_pts[2][1] + sp_pts[2][2] + 2.4 * dp),
+            (sp_pts[2][0] - 1.6 * dp * proj, sp_pts[2][1] + sp_pts[2][2] * 0.75),
         ]
         dr.polygon(tail_poly, fill=fcol + (242,), outline=fin_ink, width=max(1, int(round(1.1 * dp))))
         dr.polygon(pec_poly, fill=fcol + (225,), outline=fin_ink, width=max(1, int(round(dp))))
         dr.polygon(up_pts + lo_pts, fill=bcol + (248,), outline=ink, width=max(2, int(round(1.2 * dp))))
         if kind_f == 3:
             mx, my, _ = sp_pts[2]
-            dr.ellipse([mx - 3.6 * dp * turn_squash, my - 2.2 * dp, mx + 3.6 * dp * turn_squash, my + 1.4 * dp], fill=fcol + (242,))
-        ex = sp_pts[1][0] + fdir * 1.1 * dp * turn_squash
-        ey = sp_pts[1][1] - sp_pts[1][2] * 0.25
-        dr.ellipse([ex - 1.1 * dp, ey - 1.1 * dp, ex + 1.1 * dp, ey + 1.1 * dp], fill=(22, 24, 30, 255))
+            rx_m = max(1.8 * dp, 3.6 * dp * abs_p)
+            dr.ellipse([mx - rx_m, my - 2.2 * dp, mx + rx_m, my + 1.4 * dp], fill=fcol + (242,))
+        if abs_p >= 0.22:
+            ex = sp_pts[1][0] + 1.1 * dp * proj
+            ey = sp_pts[1][1] - sp_pts[1][2] * 0.25
+            dr.ellipse([ex - 1.1 * dp, ey - 1.1 * dp, ex + 1.1 * dp, ey + 1.1 * dp], fill=(22, 24, 30, 255))
 
     # Splashing concentric water ripples & droplet bursts
     if splash_xs:

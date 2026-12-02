@@ -1009,7 +1009,7 @@ class WindowGardenerEngine:
 
         sdx, sup = self._fert_spout() if self.job == 8 else self._water_spout()
         cat_on_sill = (self.target == gw) and not self.dragging and not self.drop_falling and not self.climb_up and not self.ledge_up
-        cat_moving = cat_on_sill and (self.state == "crawl" or self.swap_active)
+        cat_moving = cat_on_sill and (self.state in ("crawl", "land", "leap") or self.swap_active)
         bgra_bytes = self.garden_mgr.render_strip(
             g, W, H, self.dpi, self.cfg.lawn,
             self.cfg.christmas_tree, self.cfg.snow_enabled, dt,
