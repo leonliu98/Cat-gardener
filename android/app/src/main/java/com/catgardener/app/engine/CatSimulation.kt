@@ -286,10 +286,11 @@ class CatSimulation(
                 val fx = gPond.fishWorldX(jobPlant, x)
                 val goal = (fx - if (job == 9) 22f * density else 0f).coerceIn(edgeX0, edgeX1)
                 val d = goal - x
-                if (abs(d) > 6f * density) {
+                val chaseSpeed = 118f * density
+                if (abs(d) > max(6f * density, chaseSpeed * dt * 1.1f)) {
                     if (state != "crawl") enterState("crawl")
                     dir = if (d > 0f) 1 else -1
-                    x = (x + dir * 56f * density * dt).coerceIn(edgeX0, edgeX1)
+                    x = (x + dir * chaseSpeed * dt).coerceIn(edgeX0, edgeX1)
                 } else {
                     if (job == 9) {
                         dir = if (fx >= x) 1 else -1

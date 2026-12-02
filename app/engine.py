@@ -1237,7 +1237,8 @@ class WindowGardenerEngine:
                 self.enter_state("stretch" if random.randint(0, 9) < 5 else "idle")
                 self.next_idle_action = now + random.randint(3500, 7000)
             if self.state == "crawl" and not self.hovering and not self.climb_up and not self.walk_home:
-                self.x += self.dir * self.walk_speed * dp * dt
+                spd_mul = 1.95 if self.job in (9, 11) else 1.0
+                self.x += self.dir * self.walk_speed * spd_mul * dp * dt
                 if self.x >= self.edge_x1:
                     self.x = float(self.edge_x1)
                     self.dir = -1

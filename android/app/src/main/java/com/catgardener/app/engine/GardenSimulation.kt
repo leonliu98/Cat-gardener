@@ -263,7 +263,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                     u = 0.08f + rng.nextFloat() * 0.84f,
                     depth = 0.28f + rng.nextFloat() * 0.50f,
                     dir = if (rng.nextBoolean()) 1 else -1,
-                    speed = 0.035f + rng.nextFloat() * 0.055f,
+                    speed = 0.028f + rng.nextFloat() * 0.038f,
                     kind = rng.nextInt(4),
                     phase = rng.nextFloat() * (2f * PI.toFloat())
                 )

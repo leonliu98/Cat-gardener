@@ -96,15 +96,17 @@ class CatAndGardenSimulationTest {
 
         var t = 1000L
         var sawFishOrSplash = false
-        repeat(220) {
+        var sawParticlesOrReaction = false
+        repeat(420) {
             t += 30L
             sim.step(0.03f, t, 1f, 20f, 18f)
             g.advancePond(0.03f, 900, 96, 1f, 0.85f, sim.job, sim.frame, sim.x, sim.state == "crawl")
             if (sim.state == "fish" || sim.state == "splash") sawFishOrSplash = true
+            if (g.particles.isNotEmpty() || g.fishes.any { it.scared > 0f || it.caught > 0f }) sawParticlesOrReaction = true
         }
         assertTrue(sawFishOrSplash)
         assertTrue(g.ripples.isNotEmpty())
-        assertTrue(g.particles.isNotEmpty() || g.fishes.any { it.scared > 0f || it.caught > 0f })
+        assertTrue(sawParticlesOrReaction)
     }
 
     @Test

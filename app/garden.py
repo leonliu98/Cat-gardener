@@ -355,7 +355,7 @@ class GardenManager:
                 u=random.uniform(0.08, 0.92),
                 depth=random.uniform(0.28, 0.78),
                 dir=1 if random.random() < 0.5 else -1,
-                speed=random.uniform(0.035, 0.085),
+                speed=random.uniform(0.025, 0.055),
                 kind=random.randint(0, 3),
                 phase=random.uniform(0.0, 6.28),
             ))
