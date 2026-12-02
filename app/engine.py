@@ -1446,21 +1446,21 @@ class WindowGardenerEngine:
                         if self.job == 9:
                             self.dir = 1 if fx >= self.x else -1
                             self.enter_state("fish")
-                            self.job_end = now + 1050
+                            self.job_end = now + 1110
                             self.job = 10
                         else:
                             self.enter_state("splash")
-                            self.job_end = now + 840
+                            self.job_end = now + 750
                             self.job = 12
                 elif self.job in (10, 12) and now >= self.job_end:
                     if 0 <= self.job_plant < len(ga.fishes):
                         f_obj = ga.fishes[self.job_plant]
-                        self.garden_mgr.pond_splash_x = self.garden_mgr.fish_world_x(ga, self.job_plant, self.x) - self.garden_mgr.g_x0
                         if self.job == 10:
-                            f_obj.caught = 1.6
+                            f_obj.caught = max(f_obj.caught, 1.2)
                             for other in ga.fishes:
-                                other.scared = max(other.scared, 1.5)
+                                other.scared = max(other.scared, 1.2)
                         else:
+                            self.garden_mgr.pond_splash_x = self.garden_mgr.fish_world_x(ga, self.job_plant, self.x) - self.garden_mgr.g_x0
                             f_obj.scared = max(f_obj.scared, 1.2)
                     self.job = 0
                     self.job_plant = -1

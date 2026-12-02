@@ -192,15 +192,15 @@ def _draw_chibi_head_hat(
         if eye_mode in ("open", "excited", "angry"):
             _ellipse(d, ex, ey, rx, ry, SCLERA, outline=OUTLINE, width=4.0)
             if eye_mode == "angry":
-                pw = rx * (0.70 - 0.24 * eye_anger)
-                ph = ry * (0.78 - 0.05 * eye_anger)
+                pw = rx * (0.68 - 0.22 * eye_anger)
+                ph = ry * (0.76 - 0.05 * eye_anger)
             elif eye_mode == "excited":
-                pw = rx * 0.80
-                ph = ry * 0.82
+                pw = rx * 0.70
+                ph = ry * 0.74
             else:
-                pw = rx * 0.77
-                ph = ry * 0.78
-            ox = 0.0 if front_facing else 3.0
+                pw = rx * 0.69
+                ph = ry * 0.73
+            ox = 0.0 if front_facing else 1.5
             _ellipse(d, ex + ox, ey + 1.0, pw, ph, PUPIL, outline=None, width=0)
             if eye_mode == "excited":
                 _ellipse(d, ex + ox - 5, ey - 5, 3.8, 3.8, SCLERA, outline=None, width=0)
@@ -871,107 +871,269 @@ def draw_hiss_cat_base(frame_idx: int) -> Image.Image:
     return _fin(im, w, h)
 
 
+def _draw_splash_fx(d, cx: float, cy: float, power: float = 1.0, flip: bool = False, crown: bool = True):
+    """Draw expressive curved cartoon water-crown arcs & droplets (protected from breed recolor)."""
+    if power <= 0.05:
+        return
+    S_EDGE = (52, 136, 198, 255)   # rich cerulean water rim (max>88 so protected from fur mask)
+    S_CYAN = (82, 196, 246, 255)
+    S_LITE = (168, 236, 255, 255)
+    sx = -1.0 if flip else 1.0
+
+    if crown:
+        fan_pts = _catmull_rom([
+            (cx - 18 * sx * power, cy + 4),
+            (cx - 24 * sx * power, cy - 16 * power),
+            (cx - 11 * sx * power, cy - 11 * power),
+            (cx - 2 * sx * power, cy - 26 * power),
+            (cx + 8 * sx * power, cy - 12 * power),
+            (cx + 24 * sx * power, cy - 20 * power),
+            (cx + 22 * sx * power, cy + 5),
+            (cx, cy + 8),
+        ], 5)
+        _poly(d, fan_pts, S_CYAN, outline=S_EDGE, width=2.8)
+        hi_pts = _catmull_rom([
+            (cx - 10 * sx * power, cy - 2),
+            (cx - 2 * sx * power, cy - 17 * power),
+            (cx + 10 * sx * power, cy - 6 * power),
+            (cx + 8 * sx * power, cy + 3),
+        ], 5)
+        _poly(d, hi_pts, S_LITE, outline=None, width=0)
+
+    # Flying water teardrops along ballistic arcs (always crisp & distinct)
+    drops = [
+        (-28, -24, 4.8, -0.5),
+        (-10, -34, 4.2, -0.15),
+        (16, -32, 5.0, 0.35),
+        (32, -21, 4.4, 0.65),
+    ]
+    for dx_d, dy_d, r_d, rot_d in drops:
+        bx = cx + dx_d * sx * power
+        by = cy + dy_d * power
+        _ellipse(d, bx, by, r_d * 0.72, r_d * 1.15, S_LITE, outline=S_EDGE, width=2.2, rot=rot_d * sx)
+
+
+def _draw_cuffed_forearm(d, sh_x: float, sh_y: float, paw_x: float, paw_y: float, with_beans: bool = True):
+    """Draw short cozy mint sweater cuff near shoulder + soft dark furry forearm & paw."""
+    # Upper arm sleeve cuff (short ~38% reach from shoulder toward paw)
+    cx_e = sh_x + (paw_x - sh_x) * 0.42
+    cy_e = sh_y + (paw_y - sh_y) * 0.42
+    dx, dy = paw_x - sh_x, paw_y - sh_y
+    L = max(1.0, math.hypot(dx, dy))
+    nx, ny = -dy / L, dx / L
+    # Dark furry forearm extending cleanly from sleeve cuff to paw
+    _poly(d, _catmull_rom([
+        (cx_e - nx * 8, cy_e - ny * 8),
+        (paw_x - nx * 7, paw_y - ny * 7),
+        (paw_x + nx * 7, paw_y + ny * 7),
+        (cx_e + nx * 8, cy_e + ny * 8),
+    ], 5), FUR, width=4.4)
+    _poly(d, _catmull_rom([
+        (sh_x - nx * 10, sh_y - ny * 10),
+        (cx_e - nx * 10, cy_e - ny * 10),
+        (cx_e + nx * 10, cy_e + ny * 10),
+        (sh_x + nx * 10, sh_y + ny * 10),
+    ], 5), SWEATER, width=4.2)
+    _ellipse(d, paw_x, paw_y, 12.2, 10.2, FUR, width=4.5)
+    if with_beans:
+        _draw_paw_beans(d, paw_x, paw_y + 1, s=0.80)
+
+
 def draw_splash_cat_base(frame_idx: int) -> Image.Image:
-    """6-frame chibi cat paddling & splashing happily in the shallow pond."""
-    w, h = 238, 232
+    """6-frame dynamic pond-edge water splashing: wind-up -> right slap splash -> left slap splash -> joyful hop!"""
+    w, h = 266, 238
     im, d = _new(w, h)
-    # Alternating playful front-paw paddle splashes + delighted happy bounce
-    pat_l = [0.25, 1.00, 0.35, 0.15, 0.90, 0.20][frame_idx]
-    pat_r = [0.85, 0.20, 0.95, 1.00, 0.25, 0.85][frame_idx]
-    bob = [0.0, -5.0, -2.0, -6.0, -3.0, 0.0][frame_idx]
-    wag = [0, 7, -5, 9, -6, 2][frame_idx]
-    ground_y = 222
+    ground_y = 228
 
-    # Excited wagging tail
-    _poly(d, _catmull_rom([(146, 198), (182, 196), (206, 168 + wag), (198, 146 + wag), (184, 156 + wag), (174, 182), (148, 188)], 6), FUR, width=4.8)
-    _ellipse(d, 88, ground_y - 6, 16, 9, FUR, width=4.8)
-    _ellipse(d, 144, ground_y - 6, 16, 9, FUR, width=4.8)
-    _poly(d, _catmull_rom([(72, 208), (70, 164), (84, 136 + bob), (144, 136 + bob), (156, 168), (150, 212), (112, 216)], 7), FUR, width=4.8)
-    _draw_chibi_sweater(d, 114, 162 + bob * 0.6, w_sw=96, h_sw=52)
+    dip = [2.0, 11.0, 4.0, 12.0, -7.0, 1.0][frame_idx]
+    fwd = [0.0, 8.0, 3.0, 11.0, 4.0, 1.0][frame_idx]
+    wag = [-4.0, 10.0, -8.0, 14.0, -6.0, 0.0][frame_idx]
+    slap_pow = [0.0, 0.95, 0.55, 1.12, 0.62, 0.0][frame_idx]
+    has_crown = frame_idx in (1, 3)
 
+    _poly(d, _catmull_rom([
+        (68, 208), (40, 200), (22, 162 + wag), (38, 134 + wag),
+        (52, 146 + wag), (52, 182), (78, 194),
+    ], 6), FUR, width=4.8)
+
+    _ellipse(d, 86, ground_y - 7, 18, 10, FUR, width=4.8)
+    _ellipse(d, 130, ground_y - 7, 17, 10, FUR, width=4.8)
+
+    scx = 112.0 + fwd * 0.55
+    scy = 166.0 + dip * 0.45
+    _poly(d, _catmull_rom([
+        (66, 212), (66, 168 + dip * 0.3), (84 + fwd * 0.4, 136 + dip * 0.5),
+        (146 + fwd * 0.7, 138 + dip * 0.5), (156 + fwd * 0.4, 176 + dip * 0.3),
+        (148, 214), (108, 218),
+    ], 7), FUR, width=4.8)
+    _draw_chibi_sweater(d, scx, scy, w_sw=96, h_sw=52, tilt=0.04 + dip * 0.008)
+
+    r_arm_pos = [
+        (158, 148),
+        (192, 214),
+        (170, 178),
+        (164, 186),
+        (168, 176),
+        (158, 198),
+    ][frame_idx]
+    l_arm_pos = [
+        (146, 202),
+        (154, 192),
+        (162, 146),
+        (202, 215),
+        (184, 168),
+        (172, 202),
+    ][frame_idx]
+
+    _draw_cuffed_forearm(d, scx + 24, scy - 6, r_arm_pos[0], r_arm_pos[1], with_beans=(frame_idx != 1))
+
+    eye_m = "happy" if frame_idx in (1, 3, 4) else ("excited" if frame_idx in (0, 2) else "open")
+    mouth_m = "o" if frame_idx in (1, 2, 3, 4) else "smile"
     _draw_chibi_head_hat(
-        d, 114, 96 + bob,
-        ear_droop=0.04,
-        eye_mode="happy" if frame_idx in (1, 3, 4) else "excited",
-        mouth_mode="o" if frame_idx in (1, 2, 3, 4) else "smile",
-        mouth_scale=0.68,
-        hat_tilt=0.04 * (pat_l - pat_r),
-        front_facing=True,
+        d, 118 + fwd * 0.85, 96 + dip * 0.65,
+        ear_droop=0.08 if frame_idx in (0, 2) else 0.0,
+        eye_mode=eye_m,
+        mouth_mode=mouth_m,
+        mouth_scale=0.72,
+        hat_tilt=0.06 if frame_idx in (1, 3) else -0.04,
+        front_facing=False,
     )
 
-    # Raised splashing front paws with visible cream toe-beans
-    for px_base, lift in ((88, pat_l), (140, pat_r)):
-        py = ground_y - 16 - 24.0 * lift
-        _poly(d, _catmull_rom([
-            (px_base - 11, 168 + bob * 0.5),
-            (px_base - 13 - 2 * lift, py + 2),
-            (px_base, py + 9),
-            (px_base + 13 + 2 * lift, py + 2),
-            (px_base + 11, 168 + bob * 0.5),
-        ], 5), FUR, width=4.6)
-        _draw_paw_beans(d, px_base, py + 1, s=0.92)
+    _draw_cuffed_forearm(d, scx + 12, scy + 2, l_arm_pos[0], l_arm_pos[1], with_beans=(frame_idx != 3))
+
+    if slap_pow > 0.05:
+        imp_x = 196.0 if frame_idx != 3 else 206.0
+        imp_y = ground_y - 10.0 if has_crown else ground_y - 20.0
+        _draw_splash_fx(d, imp_x, imp_y, power=slap_pow, flip=(frame_idx == 2), crown=has_crown)
+
     return _fin(im, w, h)
 
 
-def _draw_held_koi(d, fx: float, fy: float, angle_rad: float):
-    """Draw a bright coral-gold wriggling pond fish held by the cat (protected from breed recolor)."""
+def _draw_held_koi(d, fx: float, fy: float, angle_rad: float, bend: float = 0.0, scale: float = 1.0):
+    """Draw a flexible curved coral-gold koi whose outline (>88 RGB) is preserved across breeds."""
+    KOI_EDGE = (94, 52, 34, 255)   # R=94 avoids segment_sprite dark_raw (<88) fur classification
     FISH_CORAL = (246, 114, 52, 255)
-    FISH_GOLD = (250, 198, 72, 255)
-    body = _catmull_rom([
-        (fx - 20, fy), (fx - 8, fy - 12), (fx + 10, fy - 10),
-        (fx + 22, fy), (fx + 10, fy + 11), (fx - 8, fy + 12),
-    ], 6)
-    tail = [
-        (fx + 18, fy), (fx + 33, fy - 11), (fx + 29, fy), (fx + 33, fy + 11),
-    ]
-    dorsal = _catmull_rom([(fx - 4, fy - 10), (fx + 6, fy - 19), (fx + 14, fy - 9)], 4)
-    _poly(d, _rot_pts(tail, fx, fy, angle_rad), FISH_GOLD, width=3.8)
-    _poly(d, _rot_pts(dorsal, fx, fy, angle_rad), FISH_GOLD, width=3.4)
-    _poly(d, _rot_pts(body, fx, fy, angle_rad), FISH_CORAL, width=4.2)
-    # Crisp eye + warm gold cheek gill mark inside fish
-    ex, ey = _rot_pts([(fx - 10, fy - 2)], fx, fy, angle_rad)[0]
-    _ellipse(d, ex, ey, 3.8, 3.8, SCLERA, outline=OUTLINE, width=1.8)
-    _ellipse(d, ex - 0.5, ey, 1.8, 1.8, PUPIL, outline=None, width=0)
+    FISH_PEACH = (252, 188, 120, 255)
+    FISH_GOLD = (252, 206, 86, 255)
+    FISH_SPOT = (254, 240, 218, 255)
+
+    def T(pts):
+        spts = []
+        for x, y in pts:
+            dx = (x - fx) * scale
+            dy = (y - fy) * scale + bend * ((x - fx) * 0.055) ** 2 * 10.0 * scale
+            spts.append((fx + dx, fy + dy))
+        return _rot_pts(spts, fx, fy, angle_rad)
+
+    dorsal = _catmull_rom(T([(fx - 4, fy - 11), (fx + 4, fy - 22), (fx + 16, fy - 17), (fx + 18, fy - 7)]), 6)
+    tail = _catmull_rom(T([
+        (fx + 19, fy - 3), (fx + 32, fy - 14), (fx + 44, fy - 15),
+        (fx + 36, fy - 1), (fx + 44, fy + 12), (fx + 31, fy + 12), (fx + 19, fy + 4),
+    ]), 6)
+    body = _catmull_rom(T([
+        (fx - 26, fy), (fx - 18, fy - 11), (fx - 2, fy - 14),
+        (fx + 14, fy - 8), (fx + 22, fy - 3), (fx + 22, fy + 4),
+        (fx + 13, fy + 11), (fx - 4, fy + 13), (fx - 19, fy + 10),
+    ]), 7)
+    belly = _catmull_rom(T([
+        (fx - 16, fy + 3), (fx - 4, fy + 10), (fx + 11, fy + 8),
+        (fx + 16, fy + 3), (fx, fy + 3),
+    ]), 5)
+    spot = _catmull_rom(T([
+        (fx, fy - 11), (fx + 10, fy - 9), (fx + 12, fy - 2), (fx + 1, fy - 4),
+    ]), 5)
+    pec = _catmull_rom(T([(fx - 3, fy + 2), (fx + 4, fy + 12), (fx + 10, fy + 8), (fx + 3, fy + 1)]), 5)
+
+    _poly(d, tail, FISH_GOLD, outline=KOI_EDGE, width=3.0)
+    _poly(d, dorsal, FISH_GOLD, outline=KOI_EDGE, width=2.8)
+    _poly(d, body, FISH_CORAL, outline=KOI_EDGE, width=3.4)
+    _poly(d, belly, FISH_PEACH, outline=None, width=0)
+    _poly(d, spot, FISH_SPOT, outline=None, width=0)
+    _poly(d, pec, FISH_GOLD, outline=KOI_EDGE, width=2.2)
+
+    ex, ey = T([(fx - 15, fy - 3)])[0]
+    _ellipse(d, ex, ey, 3.8 * scale, 3.9 * scale, SCLERA, outline=KOI_EDGE, width=1.9)
+    _ellipse(d, ex - 0.5 * scale, ey, 1.9 * scale, 1.9 * scale, (32, 22, 18, 255), outline=None, width=0)
 
 
 def draw_fish_cat_base(frame_idx: int) -> Image.Image:
-    """6-frame chibi pond fishing animation: crouch stalk -> scoop paw -> proudly catch coral-gold fish!"""
-    w, h = 258, 236
+    """6-frame organic fishing arc: hunter crouch -> lunge splash scoop -> mid-air catch -> two-paw fish hug!"""
+    w, h = 276, 240
     im, d = _new(w, h)
-    ground_y = 228
-    # 0 stalk crouch, 1 scoop forward, 2..5 proudly lift wriggling koi fish up!
-    crouch = [12.0, 5.0, -4.0, -7.0, -4.0, -2.0][frame_idx]
-    scoop = [0.1, 0.95, 0.5, 0.35, 0.45, 0.30][frame_idx]
-    wag = [0, 6, 10, -6, 8, -4][frame_idx]
-    has_fish = frame_idx >= 2
+    ground_y = 230
 
-    _poly(d, _catmull_rom([(62, 202), (38, 198), (22, 168 + wag), (36, 148 + wag), (48, 158 + wag), (48, 184), (72, 192)], 6), FUR, width=4.8)
-    _ellipse(d, 86, ground_y - 7, 17, 10, FUR, width=4.8)
-    _ellipse(d, 134, ground_y - 7, 17, 10, FUR, width=4.8)
-    _poly(d, _catmull_rom([(68, 210), (66, 166), (80, 138 + crouch * 0.4), (144, 138 + crouch * 0.4), (154, 168), (148, 212), (110, 216)], 7), FUR, width=4.8)
-    _draw_chibi_sweater(d, 111, 166 + crouch * 0.35, w_sw=96, h_sw=54)
+    # Keyframe motion parameters:
+    # 0: low stalk crouch gazing intently down at pond
+    # 1: forward lunge & BOTH paws scoop UP through water crown with coral koi bursting upward!
+    # 2: hop back upright hoisting curved wet koi high in front
+    # 3: proud two-paw koi cradle right in front of chest (matching new EXE icon!)
+    # 4: happy wriggle sway in two-paw hug
+    # 5: warm smug cuddle settle
+    crouch = [14.0, 15.0, -5.0, -1.0, -3.0, 0.0][frame_idx]
+    fwd = [-4.0, 16.0, 6.0, 2.0, 1.0, 0.0][frame_idx]
+    wag = [8.0, 16.0, -8.0, 10.0, -9.0, 2.0][frame_idx]
 
-    # Reaching/catching arm in mint sleeve
-    arm_y = 172 + crouch * 0.4 - 20.0 * scoop
-    _poly(d, _catmull_rom([(136, 150 + crouch * 0.3), (160, arm_y - 4), (162, arm_y + 14), (136, 172 + crouch * 0.3)], 6), SWEATER, width=4.2)
+    # Excited wagging tail
+    _poly(d, _catmull_rom([
+        (68 + fwd * 0.4, 206), (40 + fwd * 0.3, 202),
+        (20, 174 + wag), (34, 144 + wag),
+        (48, 156 + wag), (50, 186), (76, 194),
+    ], 6), FUR, width=4.8)
 
-    if has_fish:
-        wiggle = [-0.25, 0.18, -0.22, 0.15][frame_idx - 2]
-        _draw_held_koi(d, 194, arm_y - 6, wiggle)
+    # Planted feet
+    _ellipse(d, 86 + max(0.0, fwd * 0.25), ground_y - 7, 17, 10, FUR, width=4.8)
+    _ellipse(d, 134 + max(0.0, fwd * 0.4), ground_y - 7, 17, 10, FUR, width=4.8)
 
-    # Paw gripping/scooping
-    _ellipse(d, 166, arm_y + 2, 12, 10, FUR, width=4.5)
-    _draw_paw_beans(d, 166, arm_y + 2, s=0.85)
+    # Rounded torso & knit sweater leaning strongly during stalk/lunge (f0..f1), sitting proud (f3..f5)
+    scx = 110.0 + fwd * 0.6
+    scy = 166.0 + crouch * 0.45
+    _poly(d, _catmull_rom([
+        (68, 214), (66 + fwd * 0.3, 170 + crouch * 0.3),
+        (82 + fwd * 0.5, 138 + crouch * 0.55), (144 + fwd * 0.8, 138 + crouch * 0.55),
+        (156 + fwd * 0.5, 172 + crouch * 0.35), (148, 214), (108, 218),
+    ], 7), FUR, width=4.8)
+    _draw_chibi_sweater(d, scx, scy, w_sw=96, h_sw=53, tilt=0.012 * crouch)
 
-    eye_mode = "excited" if frame_idx in (0, 1) else "happy"
-    mouth_mode = "o" if frame_idx in (1, 2, 3, 4) else "smile"
+    # Head & hat
+    eye_mode = ["excited", "excited", "excited", "happy", "happy", "open"][frame_idx]
+    mouth_mode = ["smile", "o", "o", "o", "smile", "smile"][frame_idx]
+    hat_tilt = [0.09, 0.12, -0.07, -0.05, 0.04, -0.02][frame_idx]
     _draw_chibi_head_hat(
-        d, 112 + (5 if frame_idx == 1 else 0), 96 + crouch * 0.5,
-        ear_droop=0.06 if frame_idx == 0 else 0.0,
+        d, 114 + fwd * 0.85, 96 + crouch * 0.6,
+        ear_droop=0.10 if frame_idx == 0 else 0.0,
         eye_mode=eye_mode,
         mouth_mode=mouth_mode,
-        mouth_scale=0.72,
-        hat_tilt=0.06 if frame_idx in (0, 1) else -0.04,
-        front_facing=False,
+        mouth_scale=0.76,
+        hat_tilt=hat_tilt,
+        front_facing=(frame_idx >= 3),
     )
+
+    if frame_idx == 0:
+        for px, py in ((138, 200), (160, 204)):
+            _draw_cuffed_forearm(d, scx + 14, scy - 4, px, py, with_beans=True)
+    elif frame_idx == 1:
+        _draw_splash_fx(d, 204, 212, power=1.08, flip=False, crown=True)
+        for px, py in ((170, 198), (192, 192)):
+            _draw_cuffed_forearm(d, scx + 20, scy - 4, px, py, with_beans=False)
+        _draw_held_koi(d, 210, 178, angle_rad=-0.68, bend=-0.38, scale=0.96)
+    elif frame_idx == 2:
+        _draw_splash_fx(d, 196, 214, power=0.60, flip=False, crown=False)
+        _draw_cuffed_forearm(d, scx + 2, scy - 4, 144, 170, with_beans=False)
+        _draw_cuffed_forearm(d, scx + 22, scy - 6, 174, 166, with_beans=False)
+        _draw_held_koi(d, 168, 160, angle_rad=-0.28, bend=0.30, scale=1.02)
+        for px, py in ((144, 170), (174, 166)):
+            _ellipse(d, px, py, 11.5, 9.5, FUR, width=4.4)
+    else:
+        # Frames 3..5: Two-paw proud hug / cradle right across chest (matches icon!)
+        fish_ang = [-0.14, 0.08, -0.10][frame_idx - 3]
+        fish_bend = [0.22, -0.32, 0.06][frame_idx - 3]
+        bob_f = [-2.0, 2.0, 0.0][frame_idx - 3]
+        fcx_h, fcy_h = scx + 10.0, 166.0 + bob_f
+        # Extended cradling mint sleeves
+        _poly(d, _catmull_rom([(scx - 36, scy - 6), (fcx_h - 36, fcy_h + 6), (fcx_h - 24, fcy_h + 18), (scx - 24, scy + 16)], 5), SWEATER, width=4.2)
+        _poly(d, _catmull_rom([(scx + 32, scy - 6), (fcx_h + 26, fcy_h + 6), (fcx_h + 16, fcy_h + 18), (scx + 22, scy + 16)], 5), SWEATER, width=4.2)
+        _draw_held_koi(d, fcx_h, fcy_h, angle_rad=fish_ang, bend=fish_bend, scale=1.08)
+        # Cute hugging dark mitten paws cradling belly from underneath (left & right!)
+        for px, py in ((fcx_h - 28, fcy_h + 11), (fcx_h + 18, fcy_h + 13)):
+            _ellipse(d, px, py, 12.2, 10.0, FUR, width=4.5)
     return _fin(im, w, h)

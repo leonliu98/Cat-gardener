@@ -295,24 +295,39 @@ class CatSimulation(
                     if (job == 9) {
                         dir = if (fx >= x) 1 else -1
                         enterState("fish")
-                        jobEndMs = nowMs + 1050L
+                        jobEndMs = nowMs + 1110L
                         job = 10
                     } else {
                         enterState("splash")
-                        jobEndMs = nowMs + 840L
+                        jobEndMs = nowMs + 750L
                         job = 12
+                    }
+                }
+                return
+            } else if (job == 10 && frame >= 1 && jobPlant in gPond.fishes.indices && gPond.fishes[jobPlant].caught <= 0f) {
+                // Synchronize scooping the fish out of the water at scoop impact frame!
+                val tf = gPond.fishes[jobPlant]
+                val sx = gPond.fishWorldX(jobPlant, x)
+                tf.caught = 1.85f
+                gPond.pondSplashX = sx
+                for (other in gPond.fishes) {
+                    if (other !== tf && other.caught <= 0f) {
+                        val ox = gPond.leftPadPx + other.u * gPond.bandWidthPx
+                        other.dir = if (ox < sx) -1 else 1
+                        other.scared = max(other.scared, 1.35f)
+                        other.pauseT = 0f
                     }
                 }
                 return
             } else if (job in intArrayOf(10, 12) && nowMs >= jobEndMs) {
                 if (jobPlant in gPond.fishes.indices) {
                     val f = gPond.fishes[jobPlant]
-                    gPond.pondSplashX = gPond.fishWorldX(jobPlant, x)
                     if (job == 10) {
-                        f.caught = 1.6f
-                        for (other in gPond.fishes) other.scared = max(other.scared, 1.4f)
+                        f.caught = max(f.caught, 1.2f)
+                        for (other in gPond.fishes) other.scared = max(other.scared, 1.2f)
                     } else {
-                        f.scared = max(f.scared, 1.1f)
+                        gPond.pondSplashX = gPond.fishWorldX(jobPlant, x)
+                        f.scared = max(f.scared, 1.15f)
                     }
                 }
                 job = 0

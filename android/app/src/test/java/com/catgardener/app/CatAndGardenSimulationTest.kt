@@ -107,6 +107,7 @@ class CatAndGardenSimulationTest {
         assertTrue(sawFishOrSplash)
         assertTrue(g.ripples.isNotEmpty())
         assertTrue(sawParticlesOrReaction)
+        assertTrue(g.fishes.any { it.tailPhase > 0f })
     }
 
     @Test

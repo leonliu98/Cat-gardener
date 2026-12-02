@@ -77,7 +77,12 @@ data class PondFish(
     val kind: Int, // 0 coral goldfish, 1 azure killifish, 2 sunny lemon, 3 scarlet tancho koi
     val phase: Float,
     var scared: Float = 0f,
-    var caught: Float = 0f
+    var caught: Float = 0f,
+    var face: Float = 1f,
+    var vx: Float = 0f,
+    var targetDepth: Float = 0.5f,
+    var tailPhase: Float = 0f,
+    var pauseT: Float = 0f
 )
 
 data class PondRipple(
@@ -258,14 +263,21 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     fun ensurePondFish(widthDp: Int) {
         val targetN = (widthDp / 120 + 3).coerceIn(4, 9)
         while (fishes.size < targetN) {
+            val d = if (rng.nextBoolean()) 1 else -1
+            val dep = 0.24f + rng.nextFloat() * 0.54f
+            val spd = 0.020f + rng.nextFloat() * 0.024f
             fishes.add(
                 PondFish(
-                    u = 0.08f + rng.nextFloat() * 0.84f,
-                    depth = 0.28f + rng.nextFloat() * 0.50f,
-                    dir = if (rng.nextBoolean()) 1 else -1,
-                    speed = 0.028f + rng.nextFloat() * 0.038f,
+                    u = 0.09f + rng.nextFloat() * 0.82f,
+                    depth = dep,
+                    dir = d,
+                    speed = spd,
                     kind = rng.nextInt(4),
-                    phase = rng.nextFloat() * (2f * PI.toFloat())
+                    phase = rng.nextFloat() * (2f * PI.toFloat()),
+                    face = d.toFloat(),
+                    vx = d * spd * 0.7f,
+                    targetDepth = dep,
+                    tailPhase = rng.nextFloat() * (2f * PI.toFloat())
                 )
             )
         }
@@ -291,30 +303,68 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             if (f.caught > 0f) {
                 f.caught = max(0f, f.caught - dt)
                 if (f.caught <= 0f) {
-                    f.u = if (rng.nextBoolean()) 0.08f else 0.92f
+                    f.u = if (rng.nextBoolean()) 0.07f else 0.93f
                     f.dir = if (f.u < 0.5f) 1 else -1
+                    f.face = f.dir.toFloat()
+                    f.vx = f.dir * f.speed * 0.6f
+                    f.depth = 0.26f + rng.nextFloat() * 0.52f
+                    f.targetDepth = f.depth
                 }
                 continue
             }
-            if (f.scared > 0f) f.scared = max(0f, f.scared - dt)
-            val spdMul = if (f.scared > 0f) 2.8f else 1.0f
-            f.u += f.dir * f.speed * spdMul * dt
-            if (f.u <= 0.05f) {
-                f.u = 0.05f
+            if (f.scared > 0f) {
+                f.scared = max(0f, f.scared - dt)
+                f.pauseT = 0f
+            } else if (f.pauseT > 0f) {
+                f.pauseT = max(0f, f.pauseT - dt)
+            } else if (rng.nextFloat() < dt * 0.42f) {
+                if (rng.nextFloat() < 0.35f) f.pauseT = 0.55f + rng.nextFloat() * 0.80f
+                if (rng.nextFloat() < 0.45f) f.targetDepth = 0.22f + rng.nextFloat() * 0.58f
+            }
+
+            // Kick-and-glide swim velocity + smooth heading turn & gentle vertical gliding
+            val spdMul = if (f.scared > 0f) 2.65f else 1.0f
+            val glide = if (f.scared > 0f) 1f else (0.45f + 0.55f * max(0f, sin(f.phase + swayTime * 2.5f)))
+            val targetVx = if (f.pauseT > 0f) 0f else (f.dir * f.speed * spdMul * glide)
+            val ease = min(1f, dt * if (f.scared > 0f) 9.0f else 4.2f)
+            f.vx += (targetVx - f.vx) * ease
+
+            val turnRate = if (f.scared > 0f) 10.5f else 4.8f
+            f.face = (f.face + (f.dir.toFloat() - f.face) * min(1f, dt * turnRate)).coerceIn(-1f, 1f)
+            f.u += f.vx * dt
+            f.depth = (f.depth + (f.targetDepth - f.depth) * min(1f, dt * 1.4f) + sin(f.phase + swayTime * 1.8f) * 0.024f * dt).coerceIn(0.20f, 0.84f)
+
+            if (f.u <= 0.09f && f.dir < 0) {
                 f.dir = 1
-            } else if (f.u >= 0.95f) {
-                f.u = 0.95f
+                f.targetDepth = 0.25f + rng.nextFloat() * 0.53f
+            } else if (f.u >= 0.91f && f.dir > 0) {
+                f.dir = -1
+                f.targetDepth = 0.25f + rng.nextFloat() * 0.53f
+            }
+            if (f.u < 0.045f) {
+                f.u = 0.045f
+                f.vx = abs(f.vx) * 0.5f
+                f.dir = 1
+            } else if (f.u > 0.955f) {
+                f.u = 0.955f
+                f.vx = -abs(f.vx) * 0.5f
                 f.dir = -1
             }
+            f.tailPhase += dt * (4.2f + abs(f.vx) * 260f + if (f.scared > 0f) 11f else 0f)
         }
 
         if (catLx != null && catLx > 0f && catLx < W) {
-            if ((job == 10 || job == 12) && catFrame in 1..4 && rng.nextFloat() < dt * 10f) {
-                val rx = catLx + (rng.nextFloat() - 0.5f) * 28f * density
-                val ry = waterTop + (3f + rng.nextFloat() * 8f) * density
-                ripples.add(PondRipple(rx, ry, 2f * density, (14f + rng.nextFloat() * 10f) * density, 0.75f, 0.75f))
-                spawnSplash(rx, waterTop + 2f * density, density, if (job == 12) 3 else 2)
-            } else if (catMoving && rng.nextFloat() < dt * 6f) {
+            if (job == 12 && (catFrame == 1 || catFrame == 3) && rng.nextFloat() < dt * 14f) {
+                val rx = (catLx + (rng.nextFloat() - 0.5f) * 26f * density).coerceIn(6f, max(7f, W - 6f))
+                val ry = waterTop + (3f + rng.nextFloat() * 7f) * density
+                ripples.add(PondRipple(rx, ry, 2.5f * density, (16f + rng.nextFloat() * 10f) * density, 0.78f, 0.78f))
+                spawnSplash(rx, waterTop + 2f * density, density, 3)
+            } else if (job == 10 && catFrame == 1 && rng.nextFloat() < dt * 10f) {
+                val rx = (catLx + (rng.nextFloat() - 0.5f) * 24f * density).coerceIn(6f, max(7f, W - 6f))
+                val ry = waterTop + (3f + rng.nextFloat() * 6f) * density
+                ripples.add(PondRipple(rx, ry, 2f * density, (14f + rng.nextFloat() * 8f) * density, 0.72f, 0.72f))
+                spawnSplash(rx, waterTop + 2f * density, density, 2)
+            } else if (catMoving && rng.nextFloat() < dt * 5f) {
                 ripples.add(PondRipple(catLx, waterTop + 4f * density, 2f * density, 14f * density, 0.65f, 0.65f))
             }
         }
@@ -326,12 +376,12 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             pondSplashX = -1f
         }
 
-        if (fishes.isNotEmpty() && rng.nextFloat() < dt * 2.2f) {
+        if (fishes.isNotEmpty() && rng.nextFloat() < dt * 1.8f) {
             val rf = fishes[rng.nextInt(fishes.size)]
             if (rf.caught <= 0f) {
                 val fx = leftPadPx + rf.u * bandWidthPx
                 val fy = waterTop + rf.depth * max(4f, pondH - 4f * density)
-                ripples.add(PondRipple(fx, fy, 1.5f * density, 11f * density, 0.70f, 0.70f))
+                ripples.add(PondRipple(fx, fy, 1.5f * density, 11f * density, 0.72f, 0.72f))
             }
         }
 

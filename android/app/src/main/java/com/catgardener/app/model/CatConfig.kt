@@ -72,8 +72,8 @@ object CatActions {
         "roll" to ActionDef(6, 175, loop = false),
         "harvest" to ActionDef(6, 145, loop = false),
         "fertilize" to ActionDef(6, 210, loop = false),
-        "splash" to ActionDef(6, 135, loop = false),
-        "fish" to ActionDef(6, 175, loop = false)
+        "splash" to ActionDef(6, 125, loop = false),
+        "fish" to ActionDef(6, 185, loop = false)
     )
 
     val FLIPPABLE: Set<String> = setOf(

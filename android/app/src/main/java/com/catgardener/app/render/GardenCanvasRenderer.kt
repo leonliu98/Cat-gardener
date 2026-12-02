@@ -152,64 +152,7 @@ object GardenCanvasRenderer {
         }
         canvas.drawPath(crestPath, crestPaint)
 
-        // 2) Lily pads & pink lotus bloom floating on pond
-        outlinePaint.strokeWidth = max(1.2f, 1.4f * density)
-        for ((uPad, hasBloom) in listOf(0.16f to false, 0.48f to true, 0.80f to false)) {
-            val lx = garden.leftPadPx + uPad * garden.bandWidthPx + sin(garden.swayTime * 1.4f + uPad * 5f) * 2f * density
-            val ly = yTop + pondH * 0.30f
-            val rx = 10f * density
-            val ry = 3.8f * density
-            tempRect.set(lx - rx, ly - ry, lx + rx, ly + ry)
-            moundPaint.color = 0xFF5CAE56.toInt()
-            moundPaint.alpha = 246
-            canvas.drawArc(tempRect, 14f, 332f, true, moundPaint)
-            outlinePaint.alpha = 225
-            canvas.drawArc(tempRect, 14f, 332f, true, outlinePaint)
-            if (hasBloom) {
-                moundPaint.color = 0xFFF896BA.toInt()
-                canvas.drawOval(lx - 4.5f * density, ly - 5.5f * density, lx + 4.5f * density, ly + 0.5f * density, moundPaint)
-                canvas.drawOval(lx - 4.5f * density, ly - 5.5f * density, lx + 4.5f * density, ly + 0.5f * density, outlinePaint)
-            }
-        }
-
-        // 3) Swimming colorful small fish with animated wavy tails
-        val bodyColors = intArrayOf(0xFFF67234.toInt(), 0xFF4AAEE8.toInt(), 0xFFF8D44A.toInt(), 0xFFF8F4EE.toInt())
-        val finColors = intArrayOf(0xFFFAC84A.toInt(), 0xFFBCECFF.toInt(), 0xFFFFF6C6.toInt(), 0xFFE83E3A.toInt())
-        for (f in garden.fishes) {
-            if (f.caught > 0f) continue
-            val fx = garden.leftPadPx + f.u * garden.bandWidthPx
-            val fy = yTop + 4f * density + f.depth * max(4f, pondH - 8f * density)
-            val bCol = bodyColors[f.kind % bodyColors.size]
-            val fCol = finColors[f.kind % finColors.size]
-            val bl = 6.2f * density
-            val bh = 2.9f * density
-            val wag = sin(garden.swayTime * (if (f.scared > 0f) 16f else 9f) + f.phase) * 2.2f * density
-
-            // Tail fin
-            val txBase = fx - f.dir * bl * 0.85f
-            val txTip = fx - f.dir * (bl + 4.5f * density)
-            tailPath.reset()
-            tailPath.moveTo(txBase, fy)
-            tailPath.lineTo(txTip, fy - bh * 1.15f + wag)
-            tailPath.lineTo(txTip, fy + bh * 1.15f + wag)
-            tailPath.close()
-            particlePaint.color = fCol
-            particlePaint.alpha = 240
-            canvas.drawPath(tailPath, particlePaint)
-
-            // Body
-            particlePaint.color = bCol
-            particlePaint.alpha = 246
-            canvas.drawOval(fx - bl, fy - bh, fx + bl, fy + bh, particlePaint)
-            outlinePaint.alpha = 220
-            canvas.drawOval(fx - bl, fy - bh, fx + bl, fy + bh, outlinePaint)
-
-            // Head accent dot + eye
-            particlePaint.color = 0xFF1A1A1A.toInt()
-            canvas.drawCircle(fx + f.dir * bl * 0.52f, fy - bh * 0.15f, max(1f, 0.9f * density), particlePaint)
-        }
-
-        // 4) Expanding concentric water ripples
+        // 2) Expanding concentric water ripples (under floating pads)
         ripplePaint.strokeWidth = max(1.2f, 1.3f * density)
         for (rp in garden.ripples) {
             val a = (200f * (rp.life / max(0.01f, rp.maxLife)).coerceIn(0f, 1f)).toInt()
@@ -217,6 +160,139 @@ object GardenCanvasRenderer {
             ripplePaint.alpha = a
             canvas.drawOval(rp.x - rp.r, rp.y - rp.r * 0.34f, rp.x + rp.r, rp.y + rp.r * 0.34f, ripplePaint)
         }
+
+        // 3) Procedural spine-wave swimming fish (S-curve undulating body + continuous forked tail + fins)
+        val bodyColors = intArrayOf(0xFFF67234.toInt(), 0xFF4AAEE8.toInt(), 0xFFF8D044.toInt(), 0xFFF8F4EE.toInt())
+        val finColors = intArrayOf(0xFFFCC64E.toInt(), 0xFFB0EAFF.toInt(), 0xFFFFF4B0.toInt(), 0xFFEA423A.toInt())
+        val profS = floatArrayOf(0.60f, 0.42f, 0.16f, -0.12f, -0.40f, -0.62f, -0.76f)
+        val profW = floatArrayOf(0.22f, 0.78f, 1.00f, 0.88f, 0.56f, 0.26f, 0.22f)
+        val sxPts = FloatArray(7)
+        val syPts = FloatArray(7)
+        val srPts = FloatArray(7)
+
+        for (f in garden.fishes) {
+            if (f.caught > 0f) continue
+            val cx = garden.leftPadPx + f.u * garden.bandWidthPx
+            val fy = yTop + 4f * density + f.depth * max(4f, pondH - 8f * density)
+            val bCol = bodyColors[f.kind % bodyColors.size]
+            val fCol = finColors[f.kind % finColors.size]
+            val absFace = max(0.28f, abs(f.face))
+            val faceSgn = if (f.face >= 0f) 1f else -1f
+            val bodyL = 12.5f * density * absFace
+            val bodyH = 3.2f * density
+            val amp = (if (f.scared > 0f) 2.8f else 1.75f) * density
+
+            for (i in 0..6) {
+                val k = i / 6f
+                sxPts[i] = cx + faceSgn * profS[i] * bodyL
+                syPts[i] = fy + amp * k.pow(1.45f) * sin(f.tailPhase - 3.3f * k)
+                srPts[i] = profW[i] * bodyH
+            }
+
+            // Smooth S-curve continuous body path
+            moundPath.reset()
+            moundPath.moveTo(sxPts[0], syPts[0] - srPts[0])
+            for (i in 1..6) moundPath.lineTo(sxPts[i], syPts[i] - srPts[i])
+            for (i in 6 downTo 0) moundPath.lineTo(sxPts[i], syPts[i] + srPts[i])
+            moundPath.close()
+
+            // Flowing forked tail curving gracefully from caudal waist
+            val tx0 = sxPts[6]
+            val ty0 = syPts[6]
+            val tr0 = srPts[6]
+            val tailW1 = amp * 1.10f * sin(f.tailPhase - 4.0f)
+            val tailW2 = amp * 1.32f * sin(f.tailPhase - 4.5f)
+            val tailLen = 5.4f * density * absFace
+            val tailH = (4.1f * density) * (0.85f + 0.15f * absFace)
+            tailPath.reset()
+            tailPath.moveTo(tx0, ty0 - tr0 * 0.9f)
+            tailPath.lineTo(tx0 - faceSgn * tailLen * 0.55f, fy + tailW1 - tailH * 0.65f)
+            tailPath.lineTo(tx0 - faceSgn * tailLen, fy + tailW2 - tailH)
+            tailPath.lineTo(tx0 - faceSgn * tailLen * 0.65f, fy + tailW1)
+            tailPath.lineTo(tx0 - faceSgn * tailLen, fy + tailW2 + tailH)
+            tailPath.lineTo(tx0 - faceSgn * tailLen * 0.55f, fy + tailW1 + tailH * 0.65f)
+            tailPath.lineTo(tx0, ty0 + tr0 * 0.9f)
+            tailPath.close()
+
+            // Swept fluttering pectoral fin
+            val finFlutter = sin(f.tailPhase * 0.9f + 1.2f) * 1.1f * density
+            capPath.reset()
+            capPath.moveTo(sxPts[2], syPts[2] + srPts[2] * 0.45f)
+            capPath.lineTo(sxPts[2] - faceSgn * 3.8f * density * absFace, syPts[2] + srPts[2] + 2.1f * density + finFlutter)
+            capPath.lineTo(sxPts[2] - faceSgn * 1.5f * density * absFace, syPts[2] + srPts[2] * 0.75f)
+            capPath.close()
+
+            outlinePaint.color = 0xFF304C6C.toInt()
+            outlinePaint.strokeWidth = max(1f, 1.1f * density)
+            outlinePaint.alpha = 185
+            particlePaint.color = fCol
+            particlePaint.alpha = 240
+            canvas.drawPath(tailPath, particlePaint)
+            canvas.drawPath(tailPath, outlinePaint)
+            canvas.drawPath(capPath, particlePaint)
+            canvas.drawPath(capPath, outlinePaint)
+
+            particlePaint.color = bCol
+            particlePaint.alpha = 248
+            outlinePaint.color = 0xFF243A58.toInt()
+            outlinePaint.alpha = 225
+            canvas.drawPath(moundPath, particlePaint)
+            canvas.drawPath(moundPath, outlinePaint)
+
+            if (f.kind == 3) {
+                // Kohaku koi signature vermilion back patch
+                particlePaint.color = fCol
+                particlePaint.alpha = 242
+                canvas.drawOval(
+                    sxPts[2] - 3.2f * density * absFace,
+                    syPts[2] - 2.0f * density,
+                    sxPts[2] + 3.2f * density * absFace,
+                    syPts[2] + 1.2f * density,
+                    particlePaint
+                )
+            }
+
+            // Sleek eye dot near head
+            particlePaint.color = 0xFF16181E.toInt()
+            particlePaint.alpha = 255
+            canvas.drawCircle(
+                sxPts[1] + faceSgn * 0.9f * density * absFace,
+                syPts[1] - srPts[1] * 0.25f,
+                max(1f, 0.85f * density),
+                particlePaint
+            )
+        }
+        outlinePaint.color = 0xFF4A2E1E.toInt()
+
+        // 4) Floating notched lily pads & multi-petal pink lotus blossom
+        outlinePaint.strokeWidth = max(1.1f, 1.3f * density)
+        for ((uPad, hasBloom) in listOf(0.16f to false, 0.48f to true, 0.80f to false)) {
+            val lx = garden.leftPadPx + uPad * garden.bandWidthPx + sin(garden.swayTime * 1.3f + uPad * 5f) * 2f * density
+            val ly = yTop + pondH * 0.28f
+            val rx = 10.5f * density
+            val ry = 4.0f * density
+            tempRect.set(lx - rx, ly - ry, lx + rx, ly + ry)
+            moundPaint.color = 0xFF5CB256.toInt()
+            moundPaint.alpha = 248
+            canvas.drawArc(tempRect, 18f, 324f, true, moundPaint)
+            outlinePaint.color = 0xFF386C34.toInt()
+            outlinePaint.alpha = 235
+            canvas.drawArc(tempRect, 18f, 324f, true, outlinePaint)
+            if (hasBloom) {
+                val bx = lx
+                val by = ly - 2.5f * density
+                outlinePaint.color = 0xFF924C6C.toInt()
+                outlinePaint.alpha = 215
+                for ((dxP, colP) in listOf(-2.8f to 0xFFF492BA.toInt(), 2.8f to 0xFFF492BA.toInt(), 0f to 0xFFFEBED6.toInt())) {
+                    moundPaint.color = colP
+                    canvas.drawOval(bx + (dxP - 3.2f) * density, by - 4.0f * density, bx + (dxP + 3.2f) * density, by + 2.2f * density, moundPaint)
+                    canvas.drawOval(bx + (dxP - 3.2f) * density, by - 4.0f * density, bx + (dxP + 3.2f) * density, by + 2.2f * density, outlinePaint)
+                }
+                moundPaint.color = 0xFFFCDA5C.toInt()
+                canvas.drawCircle(bx, by - 0.8f * density, 1.5f * density, moundPaint)
+            }
+        }
+        outlinePaint.color = 0xFF4A2E1E.toInt()
 
         // 5) Christmas tree, snow & splash droplets
         drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets)

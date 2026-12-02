@@ -5,7 +5,7 @@ import math
 import random
 import numpy as np
 from dataclasses import dataclass, field
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from .assets import NUM_SPECIES, PlantAndDecorAssets
 from .win32_api import get_process_exe_name
@@ -59,6 +59,11 @@ class PondFish:
     phase: float
     scared: float = 0.0
     caught: float = 0.0
+    face: float = 1.0
+    vx: float = 0.0
+    target_depth: float = 0.5
+    tail_phase: float = 0.0
+    pause_t: float = 0.0
 
 
 @dataclass
@@ -351,13 +356,20 @@ class GardenManager:
     def ensure_pond_fish(self, g: Garden, w_dip: int):
         target_n = max(4, min(9, w_dip // 130 + 2))
         while len(g.fishes) < target_n:
+            d = 1 if random.random() < 0.5 else -1
+            dep = random.uniform(0.24, 0.78)
+            spd = random.uniform(0.020, 0.044)
             g.fishes.append(PondFish(
-                u=random.uniform(0.08, 0.92),
-                depth=random.uniform(0.28, 0.78),
-                dir=1 if random.random() < 0.5 else -1,
-                speed=random.uniform(0.025, 0.055),
+                u=random.uniform(0.09, 0.91),
+                depth=dep,
+                dir=d,
+                speed=spd,
                 kind=random.randint(0, 3),
                 phase=random.uniform(0.0, 6.28),
+                face=float(d),
+                vx=d * spd * 0.7,
+                target_depth=dep,
+                tail_phase=random.uniform(0.0, 6.28),
             ))
         if len(g.fishes) > target_n:
             g.fishes = g.fishes[:target_n]
@@ -369,32 +381,85 @@ class GardenManager:
         pond_h = max(int(18 * dp), int((24.0 + 10.0 * lawn) * dp))
         water_top = H - bottom_inset - pond_h
 
+        # Synchronize catch vanish & splash burst right on scoop frame (frame >= 1) while fish lifts in f02..f06!
+        if job == 10 and cat_frame >= 1 and 0 <= job_plant < len(g.fishes):
+            tf = g.fishes[job_plant]
+            if tf.caught <= 0.0:
+                tf.caught = 1.85
+                sx = self.left_pad + tf.u * self.band_w
+                sx_clamped = max(6.0, min(float(W - 6), sx))
+                self.spawn_splash(sx_clamped, water_top + 2.0 * dp, 10)
+                g.ripples.append(PondRipple(sx_clamped, water_top + 5.0 * dp, 3.0 * dp, 28.0 * dp, 0.90, 0.90))
+                for other in g.fishes:
+                    if other is not tf and other.caught <= 0.0:
+                        ox = self.left_pad + other.u * self.band_w
+                        other.dir = -1 if ox < sx else 1
+                        other.scared = max(other.scared, 1.35)
+                        other.pause_t = 0.0
+
         for f in g.fishes:
             if f.caught > 0.0:
                 f.caught = max(0.0, f.caught - dt)
                 if f.caught <= 0.0:
-                    f.u = 0.08 if random.random() < 0.5 else 0.92
+                    f.u = 0.07 if random.random() < 0.5 else 0.93
                     f.dir = 1 if f.u < 0.5 else -1
+                    f.face = float(f.dir)
+                    f.vx = f.dir * f.speed * 0.6
+                    f.depth = random.uniform(0.26, 0.78)
+                    f.target_depth = f.depth
                 continue
             if f.scared > 0.0:
                 f.scared = max(0.0, f.scared - dt)
-            spd_mul = 2.8 if f.scared > 0.0 else 1.0
-            f.u += f.dir * f.speed * spd_mul * dt
-            if f.u <= 0.05:
-                f.u = 0.05
+                f.pause_t = 0.0
+            elif f.pause_t > 0.0:
+                f.pause_t = max(0.0, f.pause_t - dt)
+            elif random.random() < dt * 0.42:
+                if random.random() < 0.35:
+                    f.pause_t = random.uniform(0.55, 1.35)
+                if random.random() < 0.45:
+                    f.target_depth = random.uniform(0.22, 0.80)
+
+            # Organic kick-and-glide velocity + smooth turning & vertical depth drifting
+            spd_mul = 2.65 if f.scared > 0.0 else 1.0
+            glide = 1.0 if f.scared > 0.0 else (0.45 + 0.55 * max(0.0, math.sin(f.phase + self.sway_t * 2.5)))
+            target_vx = 0.0 if f.pause_t > 0.0 else (f.dir * f.speed * spd_mul * glide)
+            ease = min(1.0, dt * (9.0 if f.scared > 0.0 else 4.2))
+            f.vx += (target_vx - f.vx) * ease
+
+            turn_rate = 10.5 if f.scared > 0.0 else 4.8
+            f.face = max(-1.0, min(1.0, f.face + (float(f.dir) - f.face) * min(1.0, dt * turn_rate)))
+            f.u += f.vx * dt
+            f.depth = max(0.20, min(0.84, f.depth + (f.target_depth - f.depth) * min(1.0, dt * 1.4) + math.sin(f.phase + self.sway_t * 1.8) * 0.024 * dt))
+
+            if f.u <= 0.09 and f.dir < 0:
                 f.dir = 1
-            elif f.u >= 0.95:
-                f.u = 0.95
+                f.target_depth = random.uniform(0.25, 0.78)
+            elif f.u >= 0.91 and f.dir > 0:
+                f.dir = -1
+                f.target_depth = random.uniform(0.25, 0.78)
+            if f.u < 0.045:
+                f.u = 0.045
+                f.vx = abs(f.vx) * 0.5
+                f.dir = 1
+            elif f.u > 0.955:
+                f.u = 0.955
+                f.vx = -abs(f.vx) * 0.5
                 f.dir = -1
 
-        # Ripples & splashes from cat pawing water, catching fish, or walking near rim
+            f.tail_phase += dt * (4.2 + abs(f.vx) * 260.0 + (11.0 if f.scared > 0.0 else 0.0))
+
+        # Ripples & splashes synced cleanly to paw strike frames
         if cat_lx is not None and 0.0 < cat_lx < W:
-            if job in (10, 12) and cat_frame in (1, 2, 3, 4) and random.random() < dt * 10.0:
-                rx = cat_lx + random.uniform(-16.0, 16.0) * dp
+            if job == 12 and cat_frame in (1, 3) and random.random() < dt * 14.0:
+                rx = max(6.0, min(float(W - 6), cat_lx + random.uniform(-14.0, 14.0) * dp))
                 ry = water_top + random.uniform(3.0, 10.0) * dp
-                g.ripples.append(PondRipple(rx, ry, 2.0 * dp, random.uniform(14.0, 24.0) * dp, 0.75, 0.75))
-                self.spawn_splash(rx, water_top + 2.0 * dp, 3 if job == 12 else 2)
-            elif cat_moving and random.random() < dt * 6.0:
+                g.ripples.append(PondRipple(rx, ry, 2.5 * dp, random.uniform(16.0, 26.0) * dp, 0.78, 0.78))
+                self.spawn_splash(rx, water_top + 2.0 * dp, 3)
+            elif job == 10 and cat_frame == 1 and random.random() < dt * 10.0:
+                rx = max(6.0, min(float(W - 6), cat_lx + random.uniform(-12.0, 12.0) * dp))
+                ry = water_top + random.uniform(3.0, 9.0) * dp
+                g.ripples.append(PondRipple(rx, ry, 2.0 * dp, random.uniform(14.0, 22.0) * dp, 0.72, 0.72))
+            elif cat_moving and random.random() < dt * 5.0:
                 g.ripples.append(PondRipple(cat_lx, water_top + 4.0 * dp, 2.0 * dp, 14.0 * dp, 0.65, 0.65))
 
         if self.pond_splash_x >= 0.0:
@@ -403,13 +468,13 @@ class GardenManager:
             g.ripples.append(PondRipple(sx, water_top + 5.0 * dp, 3.0 * dp, 26.0 * dp, 0.90, 0.90))
             self.pond_splash_x = -1.0
 
-        # Occasional fish surfacing ripple
-        if g.fishes and random.random() < dt * 2.2:
+        # Occasional relaxed surfacing bubble ripple
+        if g.fishes and random.random() < dt * 1.8:
             rf = random.choice(g.fishes)
             if rf.caught <= 0.0:
                 fx = self.left_pad + rf.u * self.band_w
                 fy = water_top + rf.depth * (pond_h - 4.0 * dp)
-                g.ripples.append(PondRipple(fx, fy, 1.5 * dp, 11.0 * dp, 0.70, 0.70))
+                g.ripples.append(PondRipple(fx, fy, 1.5 * dp, 11.0 * dp, 0.72, 0.72))
 
         alive_r = []
         for rp in g.ripples:
@@ -434,12 +499,13 @@ class GardenManager:
         edge = np.clip(np.minimum(xs / edge_w, (W - 1 - xs) / edge_w), 0.0, 1.0)
 
         # Bank grassy & stone border framing water
-        ys = np.arange(y_top - int(5 * dp), H, dtype=np.float32)[:, None]
+        y0_slice = max(0, int(y_top - int(6 * dp)))
+        ys = np.arange(y0_slice, H, dtype=np.float32)[:, None]
         if len(ys) > 0:
-            wave_y = y_top + np.sin(xs * 0.045 + self.sway_t * 2.4) * (1.2 * dp) + np.cos(xs * 0.09 - self.sway_t * 1.6) * (0.6 * dp)
+            wave_y = y_top + np.sin(xs * 0.045 + self.sway_t * 2.2) * (1.1 * dp) + np.cos(xs * 0.09 - self.sway_t * 1.5) * (0.5 * dp)
             in_water = ys >= wave_y[None, :]
             depth_k = np.clip((ys - wave_y[None, :]) / max(1.0, float(pond_h)), 0.0, 1.0)
-            in_rim = (ys >= (wave_y[None, :] - 3.2 * dp)) & (~in_water)
+            in_rim = (ys >= (wave_y[None, :] - 3.0 * dp)) & (~in_water)
 
             if snow:
                 wr = 112.0 - 38.0 * depth_k
@@ -452,7 +518,6 @@ class GardenManager:
                 wb = 216.0 - 42.0 * depth_k
                 rr, rg, rb = 116.0, 174.0, 82.0
 
-            # Sunlit water crest line
             crest = (ys >= wave_y[None, :]) & (ys < wave_y[None, :] + 1.8 * dp)
             wr = np.where(crest, 212.0, wr)
             wg = np.where(crest, 246.0, wg)
@@ -463,125 +528,167 @@ class GardenManager:
             cg_fin = np.where(in_water, wg, rg)
             cb_fin = np.where(in_water, wb, rb)
 
-            y0_slice = max(0, int(y_top - int(5 * dp)))
             a_f = (alpha_w / 255.0)
             buf[y0_slice:H, :, 0] = np.clip(cb_fin * a_f, 0, 255).astype(np.uint8)
             buf[y0_slice:H, :, 1] = np.clip(cg_fin * a_f, 0, 255).astype(np.uint8)
             buf[y0_slice:H, :, 2] = np.clip(cr_fin * a_f, 0, 255).astype(np.uint8)
             buf[y0_slice:H, :, 3] = np.clip(alpha_w, 0, 255).astype(np.uint8)
 
-        # Draw decorative lily pads along water surface
-        for u_pad, has_bloom in ((0.16, False), (0.48, True), (0.81, False)):
-            cx = int(round(self.left_pad + u_pad * self.band_w + math.sin(self.sway_t * 1.4 + u_pad * 5.0) * 2.0 * dp))
-            cy = int(round(y_top + pond_h * 0.30))
-            rx, ry = max(5, int(10 * dp)), max(2, int(3.5 * dp))
-            for oy in range(-ry, ry + 1):
-                ty = cy + oy
-                if ty < 0 or ty >= H:
-                    continue
-                for ox in range(-rx, rx + 1):
-                    tx = cx + ox
-                    if tx < 0 or tx >= W:
-                        continue
-                    if ox > 2 and abs(oy) < 2:
-                        continue  # cute notched lily pad!
-                    d2 = (ox * ox) / max(1.0, rx * rx) + (oy * oy) / max(1.0, ry * ry)
-                    if d2 <= 1.0:
-                        col = (74, 46, 30) if d2 > 0.72 else (92, 174, 86)
-                        buf[ty, tx, 0] = col[2]
-                        buf[ty, tx, 1] = col[1]
-                        buf[ty, tx, 2] = col[0]
-                        buf[ty, tx, 3] = 248
-            if has_bloom:
-                # Tiny pink lotus blossom on pad
-                bx, by = cx, cy - max(2, int(3 * dp))
-                for oy in range(-3, 3):
-                    for ox in range(-4, 5):
-                        tx, ty = bx + ox, by + oy
-                        if 0 <= tx < W and 0 <= ty < H and (ox * ox / 16.0 + oy * oy / 9.0) <= 1.0:
-                            buf[ty, tx, 0] = 186
-                            buf[ty, tx, 1] = 148
-                            buf[ty, tx, 2] = 248
-                            buf[ty, tx, 3] = 250
+        # Render anti-aliased lily pads, multi-petal lotuses, S-curve spine-wave fish & ripples
+        ov_h = H - y0_slice
+        if ov_h <= 4 or W <= 16:
+            return
+        ov = Image.new("RGBA", (W, ov_h), (0, 0, 0, 0))
 
-        # Draw swimming colorful small fish!
-        fish_pal = (
-            ((246, 114, 52), (250, 200, 74)),   # Coral goldfish
-            ((74, 174, 232), (186, 236, 255)),  # Azure killifish
-            ((248, 212, 74), (255, 246, 198)),  # Lemon tetra
-            ((248, 244, 238), (232, 62, 58)),   # Red-white koi
-        )
-        for f in g.fishes:
-            if f.caught > 0.0:
-                continue
-            cx = self.left_pad + f.u * self.band_w
-            cy = y_top + 4.0 * dp + f.depth * max(4.0, (pond_h - 8.0 * dp))
-            if cx < 8 * dp or cx > W - 8 * dp:
-                continue
-            c_body, c_fin = fish_pal[f.kind % len(fish_pal)]
-            body_l = max(4.0, 6.2 * dp)
-            body_h = max(2.0, 2.8 * dp)
-            wag = math.sin(self.sway_t * (16.0 if f.scared > 0 else 9.0) + f.phase) * 2.0 * dp
-
-            # Body oval with dark outline
-            bx0, bx1 = int(cx - body_l), int(cx + body_l)
-            by0, by1 = int(cy - body_h - 1), int(cy + body_h + 1)
-            for ty in range(max(0, by0), min(H, by1 + 1)):
-                for tx in range(max(0, bx0), min(W, bx1 + 1)):
-                    ox, oy = tx - cx, ty - cy
-                    d_in = (ox * ox) / max(1.0, body_l * body_l) + (oy * oy) / max(1.0, body_h * body_h)
-                    d_out = (ox * ox) / max(1.0, (body_l + 1.2) ** 2) + (oy * oy) / max(1.0, (body_h + 1.2) ** 2)
-                    if d_in <= 1.0:
-                        # Subtle belly pattern for koi/goldfish
-                        cr, cg, cb = c_fin if (f.kind == 3 and ox * f.dir > 0) else c_body
-                        buf[ty, tx, 0] = cb
-                        buf[ty, tx, 1] = cg
-                        buf[ty, tx, 2] = cr
-                        buf[ty, tx, 3] = 245
-                    elif d_out <= 1.0:
-                        buf[ty, tx, 0] = 30
-                        buf[ty, tx, 1] = 46
-                        buf[ty, tx, 2] = 74
-                        buf[ty, tx, 3] = 230
-
-            # Swishing triangle tail trailing behind fish direction
-            t_x = int(round(cx - f.dir * (body_l + 2.5 * dp)))
-            t_y = int(round(cy + wag))
-            for oy in range(-int(body_h + 1), int(body_h + 2)):
-                for ox in range(-2, 3):
-                    tx, ty = t_x + ox, t_y + oy
-                    if 0 <= tx < W and 0 <= ty < H:
-                        buf[ty, tx, 0] = c_fin[2]
-                        buf[ty, tx, 1] = c_fin[1]
-                        buf[ty, tx, 2] = c_fin[0]
-                        buf[ty, tx, 3] = 235
-
-            # Tiny eye dot near head
-            ex = int(round(cx + f.dir * (body_l * 0.52)))
-            ey = int(round(cy - body_h * 0.2))
-            if 0 <= ex < W and 0 <= ey < H:
-                buf[ey, ex, 0] = 25
-                buf[ey, ex, 1] = 25
-                buf[ey, ex, 2] = 25
-                buf[ey, ex, 3] = 255
-
-        # Draw expanding white water ripples (perspective oval rings)
+        # 1) Anti-aliased perspective surface ripples (drawn under floating lily pads)
+        dr_ov = ImageDraw.Draw(ov)
         for rp in g.ripples:
             a = int(195 * min(1.0, rp.life / max(0.01, rp.max_life)))
             if a <= 10:
                 continue
             rx = max(2.0, rp.r)
             ry = max(1.0, rp.r * 0.34)
-            steps = max(16, int(rx * 3.5))
-            for k in range(steps):
-                ang = 2.0 * math.pi * k / steps
-                tx = int(round(rp.x + math.cos(ang) * rx))
-                ty = int(round(rp.y + math.sin(ang) * ry))
-                if 0 <= tx < W and y_top <= ty < H:
-                    buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * (1 - a / 255.0) + 248 * (a / 255.0)))
-                    buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * (1 - a / 255.0) + 252 * (a / 255.0)))
-                    buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * (1 - a / 255.0) + 236 * (a / 255.0)))
-                    buf[ty, tx, 3] = max(buf[ty, tx, 3], a)
+            rcy = rp.y - y0_slice
+            dr_ov.ellipse(
+                [rp.x - rx, rcy - ry, rp.x + rx, rcy + ry],
+                outline=(236, 252, 248, a),
+                width=max(1, int(round(1.1 * dp))),
+            )
+
+        # 2) Procedural spine-wave fish stamps (S-curve undulating body + continuous forked tail + fins)
+        fish_pal = (
+            ((246, 114, 52), (252, 198, 78), (252, 176, 110)),   # Coral goldfish
+            ((74, 174, 232), (176, 234, 255), (146, 216, 248)),  # Azure killifish
+            ((248, 208, 68), (255, 244, 176), (255, 232, 134)),  # Lemon tetra
+            ((248, 244, 238), (234, 66, 58), (252, 212, 206)),   # Scarlet Kohaku koi
+        )
+        # Stations along spine from nose (+x_f) to caudal tail waist (-x_f): (s_pos, half_width_norm)
+        spine_prof = (
+            (0.60, 0.22),
+            (0.42, 0.78),
+            (0.16, 1.00),
+            (-0.12, 0.88),
+            (-0.40, 0.56),
+            (-0.62, 0.26),
+            (-0.76, 0.22),
+        )
+        for f in g.fishes:
+            if f.caught > 0.0:
+                continue
+            cx = self.left_pad + f.u * self.band_w
+            cy = (y_top + 4.0 * dp + f.depth * max(4.0, (pond_h - 8.0 * dp))) - y0_slice
+            if cx < 10 * dp or cx > W - 10 * dp:
+                continue
+            c_body, c_fin, c_hi = fish_pal[f.kind % len(fish_pal)]
+            abs_face = max(0.28, abs(f.face))
+            face_sgn = 1.0 if f.face >= 0.0 else -1.0
+            body_l = 12.5 * dp * abs_face
+            body_h = 3.2 * dp
+            amp = (2.8 if f.scared > 0.0 else 1.75) * dp
+
+            sw, sh = max(28, int(round(32 * dp))), max(18, int(round(20 * dp)))
+            st = Image.new("RGBA", (sw * 2, sh * 2), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(st)
+            scx, scy = float(sw), float(sh)
+
+            # Spine centerline with head-to-tail traveling sine wave (scaling in local 2x coords)
+            spine_pts = []
+            for idx_s, (s_pos, r_w) in enumerate(spine_prof):
+                k = idx_s / float(len(spine_prof) - 1)
+                x_loc = scx + face_sgn * s_pos * body_l * 2.0
+                y_wave = amp * 2.0 * (k ** 1.45) * math.sin(f.tail_phase - 3.3 * k)
+                spine_pts.append((x_loc, scy + y_wave, r_w * body_h * 2.0))
+
+            upper = []
+            lower = []
+            for x_s, y_s, r_s in spine_pts:
+                upper.append((x_s, y_s - r_s))
+                lower.append((x_s, y_s + r_s))
+            body_poly = upper + list(reversed(lower))
+
+            # Flowing forked tail flaring brightly past caudal waist
+            tx0, ty0, tr0 = spine_pts[-1]
+            tail_w1 = amp * 2.0 * 1.10 * math.sin(f.tail_phase - 4.0)
+            tail_w2 = amp * 2.0 * 1.32 * math.sin(f.tail_phase - 4.5)
+            tail_len = 5.4 * dp * abs_face * 2.0
+            tail_h = (4.1 * dp * 2.0) * (0.85 + 0.15 * abs_face)
+            tail_poly = [
+                (tx0, ty0 - tr0 * 0.9),
+                (tx0 - face_sgn * tail_len * 0.55, scy + tail_w1 - tail_h * 0.65),
+                (tx0 - face_sgn * tail_len, scy + tail_w2 - tail_h),
+                (tx0 - face_sgn * tail_len * 0.65, scy + tail_w1),
+                (tx0 - face_sgn * tail_len, scy + tail_w2 + tail_h),
+                (tx0 - face_sgn * tail_len * 0.55, scy + tail_w1 + tail_h * 0.65),
+                (tx0, ty0 + tr0 * 0.9),
+            ]
+
+            px_g, py_g, pr_g = spine_pts[2]
+            fin_flutter = math.sin(f.tail_phase * 0.9 + 1.2) * 1.4 * dp
+            pec_poly = [
+                (px_g, py_g + pr_g * 0.45),
+                (px_g - face_sgn * 3.8 * dp * abs_face * 2.0, py_g + pr_g + 2.8 * dp + fin_flutter),
+                (px_g - face_sgn * 1.5 * dp * abs_face * 2.0, py_g + pr_g * 0.75),
+            ]
+
+            ink = (36, 58, 88, 225)
+            fin_ink = (48, 76, 108, 185)
+            lw = max(2, int(round(1.0 * dp * 2)))
+            sd.polygon(tail_poly, fill=c_fin + (242,), outline=fin_ink, width=max(1, lw - 1))
+            sd.polygon(pec_poly, fill=c_fin + (225,), outline=fin_ink, width=max(1, lw - 1))
+            sd.polygon(body_poly, fill=c_body + (248,), outline=ink, width=lw)
+
+            mx, my, mr = spine_pts[2]
+            if f.kind == 3:
+                rx_m = max(2.2, 3.2 * dp * abs_face * 2.0)
+                ry_m = max(1.6, 2.0 * dp * 2.0)
+                sd.ellipse([mx - rx_m, my - ry_m, mx + rx_m, my + ry_m * 0.6], fill=c_fin + (242,))
+            else:
+                sx_h, sy_h, sr_h = spine_pts[1]
+                sd.line([sx_h, sy_h - sr_h * 0.45, spine_pts[3][0], spine_pts[3][1] - spine_pts[3][2] * 0.45], fill=c_hi + (215,), width=max(1, int(round(dp * 1.4))))
+
+            hx, hy, hr = spine_pts[1]
+            ex = hx + face_sgn * 1.1 * dp * abs_face
+            ey = hy - hr * 0.25
+            er = max(1.3, 0.80 * dp * 2.0)
+            sd.ellipse([ex - er, ey - er, ex + er, ey + er], fill=(22, 24, 30, 255))
+
+            st_sm = st.resize((sw, sh), Image.Resampling.LANCZOS)
+            ov.alpha_composite(st_sm, (int(round(cx - sw * 0.5)), int(round(cy - sh * 0.5))))
+
+        # 3) Floating notched lily pads & pink lotus blossoms resting on water surface
+        for u_pad, has_bloom in ((0.16, False), (0.48, True), (0.81, False)):
+            cx = self.left_pad + u_pad * self.band_w + math.sin(self.sway_t * 1.3 + u_pad * 5.0) * 2.0 * dp
+            cy = (y_top + pond_h * 0.28) - y0_slice
+            pw, ph = max(24, int(round(30 * dp))), max(16, int(round(20 * dp)))
+            st = Image.new("RGBA", (pw * 2, ph * 2), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(st)
+            pcx, pcy = pw, ph + 3 * dp
+            rx, ry = 10.5 * dp * 2, 4.0 * dp * 2
+            sd.pieslice([pcx - rx, pcy - ry, pcx + rx, pcy + ry], start=18, end=342, fill=(92, 178, 86, 250), outline=(56, 108, 52, 245), width=max(2, int(round(1.4 * dp * 2))))
+            for ang_v in (0.7, 2.1, 3.8, 5.1):
+                sd.line([pcx, pcy, pcx + math.cos(ang_v) * rx * 0.72, pcy + math.sin(ang_v) * ry * 0.72], fill=(128, 206, 108, 170), width=max(1, int(round(dp * 1.6))))
+            if has_bloom:
+                bx, by = pcx, pcy - 2.6 * dp * 2
+                for dx_p, tilt_p, col_p in (
+                    (-3.2 * dp * 2, 0.3, (244, 146, 186, 252)),
+                    (3.2 * dp * 2, -0.3, (244, 146, 186, 252)),
+                    (0.0, 0.0, (254, 190, 214, 255)),
+                ):
+                    sd.ellipse([bx + dx_p - 3.6 * dp * 2, by - 4.0 * dp * 2, bx + dx_p + 3.6 * dp * 2, by + 2.5 * dp * 2], fill=col_p, outline=(146, 76, 108, 220), width=max(1, int(round(dp * 1.8))))
+                sd.ellipse([bx - 1.5 * dp * 2, by - 2.2 * dp * 2, bx + 1.5 * dp * 2, by + 0.5 * dp * 2], fill=(252, 218, 92, 255))
+            st_sm = st.resize((pw, ph), Image.Resampling.LANCZOS)
+            ov.alpha_composite(st_sm, (int(round(cx - pw * 0.5)), int(round(cy - ph * 0.5 - 1.5 * dp))))
+
+        # Blend ov (straight RGBA) cleanly onto buf[y0_slice:H] (premultiplied BGRA)
+        ov_arr = np.array(ov, dtype=np.float32)
+        oa = ov_arr[..., 3:4] / 255.0
+        dst = buf[y0_slice:H].astype(np.float32)
+        inv = 1.0 - oa
+        # Premultiplied over: dst_rgb * (1 - oa) + src_rgb * oa (RGB -> BGR for BGRA buf)
+        buf[y0_slice:H, :, 0] = np.clip(dst[:, :, 0] * inv[..., 0] + ov_arr[:, :, 2] * oa[..., 0], 0, 255).astype(np.uint8)
+        buf[y0_slice:H, :, 1] = np.clip(dst[:, :, 1] * inv[..., 0] + ov_arr[:, :, 1] * oa[..., 0], 0, 255).astype(np.uint8)
+        buf[y0_slice:H, :, 2] = np.clip(dst[:, :, 2] * inv[..., 0] + ov_arr[:, :, 0] * oa[..., 0], 0, 255).astype(np.uint8)
+        buf[y0_slice:H, :, 3] = np.clip(dst[:, :, 3] * inv[..., 0] + ov_arr[:, :, 3], 0, 255).astype(np.uint8)
 
     def spawn_splash(self, x: float, y: float, n: int):
         for _ in range(n):

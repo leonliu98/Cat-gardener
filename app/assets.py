@@ -45,8 +45,8 @@ ACTION_DEFS = {
     "roll":   {"frames": 6,  "frame_ms": 175, "anchor": 0, "loop": False},
     "harvest":{"frames": 6,  "frame_ms": 145, "anchor": 0, "loop": False},
     "fertilize":{"frames": 6, "frame_ms": 210, "anchor": 0, "loop": False},
-    "splash": {"frames": 6,  "frame_ms": 135, "anchor": 0, "loop": False},
-    "fish":   {"frames": 6,  "frame_ms": 175, "anchor": 0, "loop": False},
+    "splash": {"frames": 6,  "frame_ms": 125, "anchor": 0, "loop": False},
+    "fish":   {"frames": 6,  "frame_ms": 185, "anchor": 0, "loop": False},
 }
 
 HAT_SPEC = 130.0  # matches compact 0.65x packed sprites in assets/cats

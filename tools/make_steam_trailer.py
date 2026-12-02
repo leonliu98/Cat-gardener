@@ -193,14 +193,14 @@ def render_frame(fi: int, plates: dict[str, Image.Image], bank: pr.PromoSpriteBa
         _banner_top(frame, "全新「鱼儿小池塘」：戏水扑溅 · 抓鱼炫耀", "一键将花田改造成荷叶池塘，彩色锦鲤游弋其中，猫猫踩水又捕鱼！", fill=(108, 224, 240, 255), pill_fill=pr.MINT)
         pr.draw_pond_strip(frame, bank, 150, 1770, 565, unit_h=46, sway_t=t, snow=False, splash_xs=[500, 975, 1390])
         # Black cat splashing continuously, Orange catching & lifting fish cleanly at lt ~ 2.4s, Calico stalking!
-        _paste_center(frame, bank.cat("black", False, "splash", int(lt * 7.0) % 6, 148), 500, 565)
+        _paste_center(frame, bank.cat("black", False, "splash", int(lt * 8.0) % 6, 148), 500, 565)
         f_idx = min(5, int(lt * 2.2)) if lt < 3.4 else (3 + int(lt * 4) % 3)
         _paste_center(frame, bank.cat("orange", False, "fish", f_idx, 148), 975, 565)
         _paste_center(frame, bank.cat("calico", False, "fish", int(lt * 2.0) % 2, 148, flip=True), 1390, 565)
         dr = ImageDraw.Draw(frame)
-        pr.draw_pill_tag(dr, 500, 325, "开心踏水四溅水花", fill=pr.CARD_BG, text_fill=pr.OUTLINE, size=21)
+        pr.draw_pill_tag(dr, 500, 325, "趴岸啪嗒踏水花", fill=pr.CARD_BG, text_fill=pr.OUTLINE, size=21)
         if f_idx >= 2:
-            pr.draw_pill_tag(dr, 975, 325, "一爪捞起大金鱼!", fill=pr.GOLD, text_fill=pr.OUTLINE, size=22)
+            pr.draw_pill_tag(dr, 975, 325, "双爪抱住大红鲤!", fill=pr.GOLD, text_fill=pr.OUTLINE, size=22)
 
     # 5) 25.0 - 29.8s: Swap Hiss Duel
     elif t < 29.8:
@@ -302,7 +302,7 @@ def render_frame(fi: int, plates: dict[str, Image.Image], bank: pr.PromoSpriteBa
         for cx, br, act, nf in end_cast:
             _paste_center(frame, bank.cat(br, False, act, int(t * 6) % nf, 136, flip=(cx > 960)), cx, 610)
         dr = ImageDraw.Draw(frame)
-        pr.draw_pill_tag(dr, 960, 355, "开源免费 · Windows .exe & Android .apk 现已发布", fill=pr.MINT, text_fill=pr.CREAM, size=27)
+        pr.draw_pill_tag(dr, 960, 355, "Windows .exe & Android .apk · 双端现已上线", fill=pr.MINT, text_fill=pr.CREAM, size=27)
         pr.draw_pill_tag(dr, 960, 785, "GitHub: https://github.com/leonliu98/Cat-gardener", fill=pr.CARD_BG, text_fill=pr.OUTLINE, size=25)
 
     return frame.convert("RGB")

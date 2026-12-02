@@ -222,7 +222,7 @@ def _blend_rgb(arr, mask, target_rgb, shade_factor=None):
 def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_name: str) -> Image.Image:
     arr = np.array(im.convert("RGBA"), dtype=np.float32)
     h, w, _ = arr.shape
-    orig_arr = arr.copy() if action_name in ("fertilize", "fish") else None
+    orig_arr = arr.copy() if action_name in ("fertilize", "fish", "splash") else None
     seg = segment_sprite(arr)
 
     if action_name == "fertilize":
@@ -234,12 +234,19 @@ def apply_breed_and_outfit(im: Image.Image, breed: str, christmas: bool, action_
         pouch_mask = _dilate(is_kraft | is_badge, 3) & (a_o > 10)
         for k in ("fur", "linework", "straw", "sweater", "inner_ear", "sclera", "pupil"):
             seg[k] = seg[k] & (~pouch_mask)
-    elif action_name == "fish":
-        # Keep the bright coral-gold koi fish prop untouched by breed/xmas recolor
+    elif action_name in ("fish", "splash"):
+        # Keep bright coral-gold koi prop + aqua water splash fans/beads untouched across all 7 breeds,
+        # without bleeding onto dark paw fur pixels touching the fish belly.
         yy_p, xx_p = np.mgrid[0:h, 0:w]
         r_o, g_o, b_o, a_o = orig_arr[..., 0], orig_arr[..., 1], orig_arr[..., 2], orig_arr[..., 3]
-        is_fish = (a_o > 25) & (r_o > 195) & (g_o > 85) & (g_o < 215) & (b_o < 105) & (yy_p > int(h * 0.44)) & (xx_p > int(w * 0.63))
-        pouch_mask = _dilate(is_fish, 4) & (a_o > 10) if np.any(is_fish) else None
+        cmax_o = np.maximum(np.maximum(r_o, g_o), b_o)
+        is_water = (a_o > 25) & (b_o > r_o + 28) & (b_o > 135) & (yy_p > int(h * 0.46))
+        is_fish = (a_o > 25) & (yy_p > int(h * 0.46)) & (xx_p > int(w * 0.24)) & (
+            ((r_o > 190) & (g_o > 70) & (g_o < 225) & (b_o < 120)) |
+            ((r_o > 84) & (r_o < 120) & (g_o > 42) & (g_o < 72) & (b_o < 52))
+        )
+        prop_raw = is_water | (is_fish if action_name == "fish" else False)
+        pouch_mask = (_dilate(prop_raw, 2) & (a_o > 10) & (cmax_o > 42)) | prop_raw if np.any(prop_raw) else None
         if pouch_mask is not None:
             for k in ("fur", "linework", "straw", "sweater", "inner_ear", "sclera", "pupil"):
                 seg[k] = seg[k] & (~pouch_mask)

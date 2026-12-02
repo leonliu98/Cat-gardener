@@ -476,36 +476,80 @@ def draw_pond_strip(
     left_pad = int(26 * dp)
     band_w = max(80, w - left_pad - int(32 * dp))
 
-    # Lily pads & pink lotus bloom
+    # Lily pads & layered pink lotus bloom
     for u_p, bloom in ((0.14, False), (0.48, True), (0.83, False)):
-        lx = x0 + left_pad + u_p * band_w + math.sin(sway_t * 1.4 + u_p * 5.0) * 2.5 * dp
-        ly = y_top + pond_h * 0.30
-        rx, ry = 12 * dp, 4.5 * dp
-        dr.pieslice([lx - rx, ly - ry, lx + rx, ly + ry], 16, 344, fill=(92, 174, 86, 248), outline=OUTLINE, width=max(2, int(round(1.3 * dp))))
+        lx = x0 + left_pad + u_p * band_w + math.sin(sway_t * 1.3 + u_p * 5.0) * 2.5 * dp
+        ly = y_top + pond_h * 0.28
+        rx, ry = 13 * dp, 5.0 * dp
+        dr.pieslice([lx - rx, ly - ry, lx + rx, ly + ry], 18, 342, fill=(92, 178, 86, 248), outline=(56, 108, 52, 240), width=max(2, int(round(1.4 * dp))))
         if bloom:
-            dr.ellipse([lx - 5 * dp, ly - 7 * dp, lx + 5 * dp, ly + 1 * dp], fill=(248, 150, 186, 252), outline=OUTLINE, width=max(2, int(round(1.2 * dp))))
+            bx, by = lx, ly - 3.0 * dp
+            for dx_p, col_p in ((-4.2 * dp, (244, 146, 186, 252)), (4.2 * dp, (244, 146, 186, 252)), (0.0, (254, 190, 214, 255))):
+                dr.ellipse([bx + dx_p - 4.4 * dp, by - 5.2 * dp, bx + dx_p + 4.4 * dp, by + 2.8 * dp], fill=col_p, outline=(146, 76, 108, 225), width=max(1, int(round(1.2 * dp))))
+            dr.ellipse([bx - 1.9 * dp, by - 2.6 * dp, bx + 1.9 * dp, by + 0.8 * dp], fill=(252, 218, 92, 255))
 
-    # Animated colorful small fish swimming across pond!
+    # Undulating S-curve spine-wave colorful fish swimming gracefully!
     fish_specs = [
-        (0.18, 0.56, 1, 0.08, (246, 114, 52), (250, 200, 74)),
-        (0.37, 0.72, -1, 0.11, (74, 174, 232), (186, 236, 255)),
-        (0.55, 0.50, 1, 0.09, (248, 212, 74), (255, 246, 198)),
-        (0.74, 0.74, -1, 0.10, (248, 244, 238), (232, 62, 58)),
-        (0.89, 0.48, 1, 0.07, (246, 114, 52), (250, 200, 74)),
+        (0.18, 0.56, 1, 0.055, (246, 114, 52), (252, 198, 78), 0),
+        (0.37, 0.72, -1, 0.075, (74, 174, 232), (176, 234, 255), 1),
+        (0.55, 0.50, 1, 0.062, (248, 208, 68), (255, 244, 176), 2),
+        (0.74, 0.74, -1, 0.070, (248, 244, 238), (234, 66, 58), 3),
+        (0.89, 0.48, 1, 0.050, (246, 114, 52), (252, 198, 78), 0),
     ]
-    for i, (u0, dep, d0, spd, bcol, fcol) in enumerate(fish_specs):
-        # Smooth triangle wave back and forth
+    prof_s = (0.60, 0.42, 0.16, -0.12, -0.40, -0.62, -0.76)
+    prof_w = (0.22, 0.78, 1.00, 0.88, 0.56, 0.26, 0.22)
+    ink = (36, 58, 88, 232)
+    fin_ink = (48, 76, 108, 195)
+    for i, (u0, dep, d0, spd, bcol, fcol, kind_f) in enumerate(fish_specs):
         phase_u = (u0 + sway_t * spd * d0) % 2.0
         u = phase_u if phase_u <= 1.0 else (2.0 - phase_u)
-        fdir = 1 if phase_u <= 1.0 else -1
+        edge_dist = min(phase_u, abs(2.0 - phase_u), abs(1.0 - phase_u))
+        turn_squash = min(1.0, max(0.32, edge_dist * 6.5))
+        fdir = 1.0 if phase_u <= 1.0 else -1.0
         fx = x0 + left_pad + (0.06 + 0.88 * u) * band_w
-        fy = y_top + 4 * dp + dep * (pond_h - 8 * dp)
-        bl, bh = 7.5 * dp, 3.4 * dp
-        wag = math.sin(sway_t * 11.0 + i * 1.3) * 2.4 * dp
-        t_tip = fx - fdir * (bl + 5 * dp)
-        dr.polygon([(fx - fdir * bl * 0.8, fy), (t_tip, fy - bh * 1.2 + wag), (t_tip, fy + bh * 1.2 + wag)], fill=fcol + (245,), outline=OUTLINE, width=max(1, int(dp)))
-        dr.ellipse([fx - bl, fy - bh, fx + bl, fy + bh], fill=bcol + (250,), outline=OUTLINE, width=max(2, int(round(1.2 * dp))))
-        dr.ellipse([fx + fdir * bl * 0.46 - 1.4 * dp, fy - 1.4 * dp, fx + fdir * bl * 0.46 + 1.4 * dp, fy + 1.4 * dp], fill=(22, 22, 22, 255))
+        fy = y_top + 4 * dp + dep * (pond_h - 8 * dp) + math.sin(sway_t * 2.0 + i * 1.7) * 1.4 * dp
+        bl = 13.5 * dp * turn_squash
+        bh = 3.5 * dp
+        amp = 2.0 * dp
+        t_ph = sway_t * 7.8 + i * 1.4
+
+        sp_pts = []
+        for idx_s in range(7):
+            k = idx_s / 6.0
+            sx_k = fx + fdir * prof_s[idx_s] * bl
+            sy_k = fy + amp * (k ** 1.45) * math.sin(t_ph - 3.3 * k)
+            sp_pts.append((sx_k, sy_k, prof_w[idx_s] * bh))
+
+        up_pts = [(p[0], p[1] - p[2]) for p in sp_pts]
+        lo_pts = [(p[0], p[1] + p[2]) for p in reversed(sp_pts)]
+        tx0, ty0, tr0 = sp_pts[-1]
+        tw1 = amp * 1.10 * math.sin(t_ph - 4.0)
+        tw2 = amp * 1.32 * math.sin(t_ph - 4.5)
+        tlen = 5.8 * dp * turn_squash
+        th = 4.4 * dp
+        tail_poly = [
+            (tx0, ty0 - tr0 * 0.9),
+            (tx0 - fdir * tlen * 0.55, fy + tw1 - th * 0.65),
+            (tx0 - fdir * tlen, fy + tw2 - th),
+            (tx0 - fdir * tlen * 0.65, fy + tw1),
+            (tx0 - fdir * tlen, fy + tw2 + th),
+            (tx0 - fdir * tlen * 0.55, fy + tw1 + th * 0.65),
+            (tx0, ty0 + tr0 * 0.9),
+        ]
+        pec_poly = [
+            (sp_pts[2][0], sp_pts[2][1] + sp_pts[2][2] * 0.45),
+            (sp_pts[2][0] - fdir * 4.0 * dp * turn_squash, sp_pts[2][1] + sp_pts[2][2] + 2.4 * dp),
+            (sp_pts[2][0] - fdir * 1.6 * dp * turn_squash, sp_pts[2][1] + sp_pts[2][2] * 0.75),
+        ]
+        dr.polygon(tail_poly, fill=fcol + (242,), outline=fin_ink, width=max(1, int(round(1.1 * dp))))
+        dr.polygon(pec_poly, fill=fcol + (225,), outline=fin_ink, width=max(1, int(round(dp))))
+        dr.polygon(up_pts + lo_pts, fill=bcol + (248,), outline=ink, width=max(2, int(round(1.2 * dp))))
+        if kind_f == 3:
+            mx, my, _ = sp_pts[2]
+            dr.ellipse([mx - 3.6 * dp * turn_squash, my - 2.2 * dp, mx + 3.6 * dp * turn_squash, my + 1.4 * dp], fill=fcol + (242,))
+        ex = sp_pts[1][0] + fdir * 1.1 * dp * turn_squash
+        ey = sp_pts[1][1] - sp_pts[1][2] * 0.25
+        dr.ellipse([ex - 1.1 * dp, ey - 1.1 * dp, ex + 1.1 * dp, ey + 1.1 * dp], fill=(22, 24, 30, 255))
 
     # Splashing concentric water ripples & droplet bursts
     if splash_xs:
@@ -847,16 +891,16 @@ def generate_steam_store_pack(out_dir: str) -> list[str]:
 
     draw_mock_app_window(s7, (130, 560, 1790, 1005), "Pond Mode · 窗台荷叶小池塘", theme="vscode")
     draw_pond_strip(s7, bank, 130, 1790, 560, unit_h=46, sway_t=0.75, snow=False, splash_xs=[490, 1020, 1390], xmas_tree=False)
-    p_c1 = bank.cat("black", False, "splash", 1, 148)
+    p_c1 = bank.cat("black", False, "splash", 3, 148)
     p_c2 = bank.cat("orange", False, "fish", 3, 148)
     p_c3 = bank.cat("calico", False, "fish", 1, 148, flip=True)
     s7.alpha_composite(p_c1, (490 - p_c1.width // 2, 560 - p_c1.height))
     s7.alpha_composite(p_c2, (985 - p_c2.width // 2, 560 - p_c2.height))
     s7.alpha_composite(p_c3, (1410 - p_c3.width // 2, 560 - p_c3.height))
     dr7 = ImageDraw.Draw(s7)
-    draw_pill_tag(dr7, 490, 325, "开心啪嗒戏水", fill=CARD_BG, text_fill=OUTLINE, size=22)
-    draw_pill_tag(dr7, 1000, 325, "扑爪叼出大金鱼!", fill=GOLD, text_fill=OUTLINE, size=22)
-    draw_pill_tag(dr7, 1410, 325, "盯紧水底彩鱼群", fill=CARD_BG, text_fill=OUTLINE, size=22)
+    draw_pill_tag(dr7, 490, 325, "趴岸啪嗒戏水花", fill=CARD_BG, text_fill=OUTLINE, size=22)
+    draw_pill_tag(dr7, 1000, 325, "双爪抱住大红鲤!", fill=GOLD, text_fill=OUTLINE, size=22)
+    draw_pill_tag(dr7, 1410, 325, "俯身猛扑捞活鱼", fill=CARD_BG, text_fill=OUTLINE, size=22)
     p7 = os.path.join(out_dir, "shot_07_pond_fishing_splash.png")
     s7.save(p7); saved.append(p7)
 
