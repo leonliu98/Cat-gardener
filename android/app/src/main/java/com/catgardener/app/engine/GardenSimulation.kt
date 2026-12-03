@@ -289,10 +289,12 @@ class GardenSimulation(private val rng: Random = Random.Default) {
 
     fun ensurePondFish(widthDp: Int) {
         val targetN = (widthDp / 120 + 3).coerceIn(4, 9)
+        val effDip = max(320f, widthDp.toFloat())
         while (fishes.size < targetN) {
             val d = if (rng.nextBoolean()) 1 else -1
             val dep = 0.24f + rng.nextFloat() * 0.54f
             val spd = 0.020f + rng.nextFloat() * 0.024f
+            val baseDpS = 8.5f + ((spd - 0.020f) / 0.024f).coerceIn(0f, 1f) * 5.0f
             fishes.add(
                 PondFish(
                     u = 0.09f + rng.nextFloat() * 0.82f,
@@ -302,7 +304,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                     kind = rng.nextInt(4),
                     phase = rng.nextFloat() * (2f * PI.toFloat()),
                     face = d.toFloat(),
-                    vx = d * spd * 0.7f,
+                    vx = (d * baseDpS) / effDip,
                     targetDepth = dep,
                     tailPhase = rng.nextFloat() * (2f * PI.toFloat())
                 )
@@ -337,7 +339,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                     f.u = if (rng.nextBoolean()) 0.07f else 0.93f
                     f.dir = if (f.u < 0.5f) 1 else -1
                     f.face = f.dir.toFloat()
-                    f.vx = (f.dir * 18f * density) / effBand
+                    f.vx = (f.dir * 10f * density) / effBand
                     f.depth = 0.26f + rng.nextFloat() * 0.52f
                     f.targetDepth = f.depth
                 }
@@ -353,15 +355,17 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 if (rng.nextFloat() < 0.45f) f.targetDepth = 0.22f + rng.nextFloat() * 0.58f
             }
 
-            // Width-independent dp/s cruising velocity + kick-and-glide + graceful U-turn
-            val baseDpS = 14f + ((f.speed - 0.020f) / 0.024f).coerceIn(0f, 1f) * 16f
-            val spdMul = if (f.scared > 0f) 1.65f else 1.0f
-            val glide = if (f.scared > 0f) 1f else (0.48f + 0.52f * max(0f, sin(f.phase + swayTime * 2.3f)))
+            // Width-independent serene dp/s koi velocity + gentle kick-and-glide + strict speed cap
+            val baseDpS = 8.5f + ((f.speed - 0.020f) / 0.024f).coerceIn(0f, 1f) * 5.0f
+            val spdMul = if (f.scared > 0f) 1.32f else 1.0f
+            val glide = if (f.scared > 0f) 1f else (0.62f + 0.38f * max(0f, sin(f.phase + swayTime * 2.0f)))
             val targetUVx = if (f.pauseT > 0f) 0f else ((f.dir * baseDpS * density * spdMul * glide) / effBand)
-            val ease = min(1f, stepDt * if (f.scared > 0f) 6.5f else 3.8f)
+            val ease = min(1f, stepDt * if (f.scared > 0f) 5.0f else 3.4f)
             f.vx += (targetUVx - f.vx) * ease
+            val maxUVx = (17.5f * density) / effBand
+            f.vx = f.vx.coerceIn(-maxUVx, maxUVx)
 
-            val turnRate = if (f.scared > 0f) 6.5f else 3.2f
+            val turnRate = if (f.scared > 0f) 5.2f else 3.0f
             f.face = (f.face + (f.dir.toFloat() - f.face) * min(1f, stepDt * turnRate)).coerceIn(-1f, 1f)
             f.u += f.vx * stepDt
             f.depth = (f.depth + (f.targetDepth - f.depth) * min(1f, stepDt * 1.3f) + sin(f.phase + swayTime * 1.7f) * 0.020f * stepDt).coerceIn(0.20f, 0.84f)
@@ -383,7 +387,7 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 f.dir = -1
             }
             val pxVxDp = abs(f.vx) * effBand / max(0.5f, density)
-            f.tailPhase += stepDt * (4.0f + pxVxDp * 0.16f + if (f.scared > 0f) 4.5f else 0f)
+            f.tailPhase += stepDt * (3.6f + pxVxDp * 0.14f + if (f.scared > 0f) 1.8f else 0f)
         }
 
         if (catLx != null && catLx > 0f && catLx < W) {

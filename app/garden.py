@@ -383,10 +383,12 @@ class GardenManager:
 
     def ensure_pond_fish(self, g: Garden, w_dip: int):
         target_n = max(4, min(9, w_dip // 130 + 2))
+        eff_dip = max(320.0, float(w_dip))
         while len(g.fishes) < target_n:
             d = 1 if random.random() < 0.5 else -1
             dep = random.uniform(0.24, 0.78)
             spd = random.uniform(0.020, 0.044)
+            base_dp_s = 8.5 + max(0.0, min(1.0, (spd - 0.020) / 0.024)) * 5.0
             g.fishes.append(PondFish(
                 u=random.uniform(0.09, 0.91),
                 depth=dep,
@@ -395,7 +397,7 @@ class GardenManager:
                 kind=random.randint(0, 3),
                 phase=random.uniform(0.0, 6.28),
                 face=float(d),
-                vx=d * spd * 0.7,
+                vx=(d * base_dp_s) / eff_dip,
                 target_depth=dep,
                 tail_phase=random.uniform(0.0, 6.28),
             ))
@@ -428,9 +430,9 @@ class GardenManager:
                 for other in g.fishes:
                     if other is not tf and other.caught <= 0.0:
                         ox = self.left_pad + other.u * self.band_w
-                        if abs(ox - sx) < 160.0 * dp:
+                        if abs(ox - sx) < 90.0 * dp:
                             other.dir = -1 if ox < sx else 1
-                            other.scared = max(other.scared, 1.1)
+                            other.scared = max(other.scared, 0.65)
                             other.pause_t = 0.0
 
         for f in g.fishes:
@@ -440,7 +442,7 @@ class GardenManager:
                     f.u = 0.07 if random.random() < 0.5 else 0.93
                     f.dir = 1 if f.u < 0.5 else -1
                     f.face = float(f.dir)
-                    f.vx = (f.dir * 18.0 * dp) / eff_band
+                    f.vx = (f.dir * 10.0 * dp) / eff_band
                     f.depth = random.uniform(0.26, 0.78)
                     f.target_depth = f.depth
                 continue
@@ -455,15 +457,17 @@ class GardenManager:
                 if random.random() < 0.45:
                     f.target_depth = random.uniform(0.22, 0.80)
 
-            # Width-independent dp/s cruising velocity + kick-and-glide + graceful U-turn!
-            base_dp_s = 14.0 + max(0.0, min(1.0, (f.speed - 0.020) / 0.024)) * 16.0
-            spd_mul = 1.65 if f.scared > 0.0 else 1.0
-            glide = 1.0 if f.scared > 0.0 else (0.48 + 0.52 * max(0.0, math.sin(f.phase + self.sway_t * 2.3)))
+            # Width-independent serene dp/s koi velocity + gentle kick-and-glide + strict speed cap
+            base_dp_s = 8.5 + max(0.0, min(1.0, (f.speed - 0.020) / 0.024)) * 5.0
+            spd_mul = 1.32 if f.scared > 0.0 else 1.0
+            glide = 1.0 if f.scared > 0.0 else (0.62 + 0.38 * max(0.0, math.sin(f.phase + self.sway_t * 2.0)))
             target_u_vx = 0.0 if f.pause_t > 0.0 else ((f.dir * base_dp_s * dp * spd_mul * glide) / eff_band)
-            ease = min(1.0, dt * (6.5 if f.scared > 0.0 else 3.8))
+            ease = min(1.0, dt * (5.0 if f.scared > 0.0 else 3.4))
             f.vx += (target_u_vx - f.vx) * ease
+            max_u_vx = (17.5 * dp) / eff_band
+            f.vx = max(-max_u_vx, min(max_u_vx, f.vx))
 
-            turn_rate = 6.5 if f.scared > 0.0 else 3.2
+            turn_rate = 5.2 if f.scared > 0.0 else 3.0
             f.face = max(-1.0, min(1.0, f.face + (float(f.dir) - f.face) * min(1.0, dt * turn_rate)))
             f.u += f.vx * dt
             f.depth = max(0.20, min(0.84, f.depth + (f.target_depth - f.depth) * min(1.0, dt * 1.3) + math.sin(f.phase + self.sway_t * 1.7) * 0.020 * dt))
@@ -484,7 +488,7 @@ class GardenManager:
                 f.dir = -1
 
             px_vx_dp = abs(f.vx) * eff_band / max(0.5, dp)
-            f.tail_phase += dt * (4.0 + px_vx_dp * 0.16 + (4.5 if f.scared > 0.0 else 0.0))
+            f.tail_phase += dt * (3.6 + px_vx_dp * 0.14 + (1.8 if f.scared > 0.0 else 0.0))
 
         # Walking wake ripples + splash mist & dynamic surface waves when cat moves through pond
         if cat_lx is not None and 0.0 < cat_lx < W:
@@ -1249,7 +1253,8 @@ class GardenManager:
                      spout_dx: int, spout_up: int,
                      cat_on_sill: bool = False, cat_moving: bool = False,
                      pond_mode: bool = False,
-                     time_phase: str = "noon", weather: str = "auto") -> bytes:
+                     time_phase: str = "noon", weather: str = "auto",
+                     fade_k: float = 1.0) -> bytes:
         self.sway_t += dt
         self.tree_t += dt
         self.weather_t += dt
@@ -1335,6 +1340,10 @@ class GardenManager:
             self.update_harvest_drops(dt, H, bottom_inset, dp, job, job_plant, cat_frame, g)
             if self.harvest_drops:
                 self._draw_harvest_drops(buf, W, H)
+
+        if fade_k < 0.999:
+            k = max(0.0, min(1.0, fade_k))
+            buf = (buf.astype(np.float32) * k).astype(np.uint8)
 
         return buf.tobytes()
 

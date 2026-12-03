@@ -184,6 +184,8 @@ user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetWindow.restype = wintypes.HWND
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetShellWindow.restype = wintypes.HWND
+user32.GetDesktopWindow.restype = wintypes.HWND
 user32.WindowFromPoint.argtypes = [POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -315,6 +317,13 @@ def is_cloaked(hwnd) -> bool:
     v = wintypes.DWORD(0)
     hr = dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(v), ctypes.sizeof(v))
     return hr == 0 and v.value != 0
+
+
+def get_window_pid(hwnd) -> int:
+    pid = wintypes.DWORD(0)
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
 
 
 def get_process_exe_name(hwnd) -> str:

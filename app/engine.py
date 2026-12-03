@@ -36,7 +36,7 @@ from .win32_api import (
     MF_STRING, MF_POPUP, MF_SEPARATOR, MF_CHECKED, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     IMAGE_ICON, LR_LOADFROMFILE, LR_DEFAULTSIZE, ERROR_ALREADY_EXISTS,
     LayeredSurface, enable_per_monitor_dpi, get_monitor_dpi, get_work_area,
-    get_visual_rect, is_cloaked,
+    get_visual_rect, is_cloaked, get_window_pid,
 )
 
 
@@ -153,11 +153,18 @@ class WindowGardenerEngine:
 
         self.target_hold_until = 0
         self.stay_win = None
+        self.stay_pid = 0
+        self.stay_rect = None
+        self.stay_until = 0
         self.last_raise = 0
 
         self.go_home_at = 0
         self.home_win = None
         self.garden_win = None
+        self.garden_host = None
+        self.garden_mode = -1  # 0 attached to window top edge, 1 taskbar top edge
+        self.garden_fade_k = 1.0
+        self.garden_top_y = 0
         self.walk_home = False
         self.side_x = 0.0
         self.climb_up = False
@@ -621,6 +628,8 @@ class WindowGardenerEngine:
         fg = user32.GetForegroundWindow()
         if self._is_valid_target(fg):
             return fg
+        if self._is_valid_target(self.target):
+            return self.target
         found = [None]
 
         @ENUMWINDOWSPROC
@@ -632,6 +641,44 @@ class WindowGardenerEngine:
 
         user32.EnumWindows(_cb, 0)
         return found[0]
+
+    def _set_stay_win(self, hwnd):
+        self.stay_win = hwnd
+        self.stay_pid = get_window_pid(hwnd) if hwnd else 0
+        self.stay_until = (self.now() + 3000) if hwnd else 0
+        self.stay_rect = get_visual_rect(hwnd) if hwnd else None
+
+    def _stay_same_window(self) -> bool:
+        h = self.stay_win
+        if not h or not user32.IsWindow(h) or not user32.IsWindowVisible(h) or user32.IsIconic(h) or is_cloaked(h):
+            return False
+        if get_window_pid(h) != self.stay_pid:
+            return False
+        r = get_visual_rect(h)
+        if not r or not self.stay_rect:
+            return False
+        tol = int(24 * self.dpi / 96.0)
+        if abs(r.left - self.stay_rect.left) > tol or abs(r.top - self.stay_rect.top) > tol:
+            return False
+        if abs((r.right - r.left) - (self.stay_rect.right - self.stay_rect.left)) > tol:
+            return False
+        return True
+
+    def _desk_floor_lift(self) -> int:
+        return max(4, int(round(7.0 * self.dpi / 96.0)))
+
+    def _desk_floor_y(self, work_bottom: int) -> int:
+        lift = self._desk_floor_lift()
+        if self.garden_mode == 1 and self.garden_visible:
+            if self.cfg.pond_mode:
+                pond_walk = int(round(12.0 * self.dpi / 96.0))
+                if pond_walk > lift:
+                    lift = pond_walk
+            else:
+                lawn_h = int(round((8.0 + 6.0 * self.cfg.lawn) * self.dpi / 96.0))
+                if lawn_h > lift:
+                    lift = lawn_h
+        return work_bottom - lift
 
     def _home_x(self) -> int:
         wa = get_work_area()
@@ -652,21 +699,46 @@ class WindowGardenerEngine:
     def _update_edge(self):
         had = self.target is not None
         r = get_visual_rect(self.target) if (self.target and user32.IsWindow(self.target) and user32.IsWindowVisible(self.target) and not user32.IsIconic(self.target)) else None
-        if not r or (r.right - r.left) < 120 or (r.bottom - r.top) < 40:
+        has_target = bool(r and (r.right - r.left) >= 120 and (r.bottom - r.top) >= 40)
+        dp = self.dpi / 96.0
+        no_room = False
+        if has_target:
+            mon_c = user32.MonitorFromWindow(self.target, MONITOR_DEFAULTTONEAREST)
+            mi_c = MONITORINFO()
+            mi_c.cbSize = ctypes.sizeof(MONITORINFO)
+            if mon_c and user32.GetMonitorInfoW(mon_c, ctypes.byref(mi_c)):
+                need = self.garden_mgr.garden_h if self.garden_mgr.garden_h > 0 else int(round(34.0 * dp))
+                if r.top - mi_c.rcMonitor.top < need + 2:
+                    no_room = True
+
+        if not has_target or no_room:
             wa = get_work_area()
-            self.edge_y = wa.bottom
+            new_floor = self._desk_floor_y(wa.bottom)
+            from_y = float(self.edge_y)
+            self.edge_y = new_floor
             self.edge_x0 = wa.left + 40
             self.edge_x1 = wa.right - 40
             self.target_rect = wa
-            self.target = None
-            if had:
+            if not has_target:
+                self.target = None
+            if had and not no_room:
                 self.x = float(self._home_x())
                 self.dir = -1
+            if no_room and not self.dragging and not self.drop_falling and self.state not in ("drop", "fall") and (new_floor - from_y) > 120.0 * dp:
+                self.x = max(float(self.edge_x0), min(float(self.edge_x1), self.x))
+                self.drop_cx0 = self.x
+                self.drop_cx1 = self.x
+                self.drop_y0 = from_y
+                self.drop_y1 = float(new_floor)
+                self.drop_t = 0.0
+                dist = abs(self.drop_y1 - self.drop_y0)
+                self.drop_dur = max(0.18, min(0.62, math.sqrt(2.0 * dist / 9000.0)))
+                self.enter_state("fall")
+                self.drop_falling = True
             return
 
         self.target_rect = r
         self.edge_y = r.top
-        dp = self.dpi / 96.0
         margin = int(16 * dp)
         btn_zone = int(132 * dp)
         self.edge_x0 = r.left + margin
@@ -687,25 +759,15 @@ class WindowGardenerEngine:
         self.x = max(float(self.edge_x0), min(float(self.edge_x1), self.x))
 
     def _is_covered(self, rect_tuple: tuple[int, int, int, int], win) -> bool:
-        # Foreground window itself is never considered covered by unrelated transparent helper overlays.
-        try:
-            if win and win == user32.GetForegroundWindow():
-                return False
-        except Exception:
-            pass
         now = self.now()
-        if not self._zlist or win not in self._zlist or win != self._zlist_target or now - self._zlist_ts > 220:
+        if not self._zlist or win not in self._zlist or win != self._zlist_target or now - self._zlist_ts > 350:
             z = []
 
             @ENUMWINDOWSPROC
             def _cb(h, _lp):
                 if not user32.IsWindowVisible(h) or is_cloaked(h) or self._is_our_window(h):
                     return True
-                ex = user32.GetWindowLongW(h, GWL_EXSTYLE)
-                if ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT):
-                    return True
-                st = user32.GetWindowLongW(h, GWL_STYLE)
-                if (st & WS_CAPTION) != WS_CAPTION and (ex & WS_EX_NOACTIVATE):
+                if user32.GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
                     return True
                 r = get_visual_rect(h)
                 if r and r.right > r.left and r.bottom > r.top:
@@ -820,32 +882,17 @@ class WindowGardenerEngine:
         return sx, left
 
     def _raise_stack(self):
+        base = HWND_TOPMOST if (self.dragging or not self.target or self.garden_mode == 1 or self.swap_active) else self.target
         flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
-        want_topmost = bool(self.dragging or not self.target or self.swap_active)
-        if want_topmost:
-            insert_after = HWND_TOPMOST
-        else:
-            # Clear stale WS_EX_TOPMOST left over from dragging/swap before inserting in normal band
-            for hw in (self.hwnd_sprite, self.hwnd_garden):
-                if hw and (user32.GetWindowLongW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST):
-                    user32.SetWindowPos(hw, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
-            # Find non-topmost peer directly ABOVE self.target so both sprite & garden sit in front of target
-            prev = user32.GetWindow(self.target, GW_HWNDPREV)
-            steps = 0
-            while prev and steps < 64 and (self._is_our_window(prev) or (user32.GetWindowLongW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST)):
-                prev = user32.GetWindow(prev, GW_HWNDPREV)
-                steps += 1
-            insert_after = prev if prev else HWND_TOP
-
         if self.hwnd_garden and self.garden_visible:
             if self.pour_front:
-                user32.SetWindowPos(self.hwnd_garden, insert_after, 0, 0, 0, 0, flags)
-                user32.SetWindowPos(self.hwnd_sprite, self.hwnd_garden, 0, 0, 0, 0, flags)
-            else:
-                user32.SetWindowPos(self.hwnd_sprite, insert_after, 0, 0, 0, 0, flags)
+                user32.SetWindowPos(self.hwnd_sprite, base, 0, 0, 0, 0, flags)
                 user32.SetWindowPos(self.hwnd_garden, self.hwnd_sprite, 0, 0, 0, 0, flags)
+            else:
+                user32.SetWindowPos(self.hwnd_garden, base, 0, 0, 0, 0, flags)
+                user32.SetWindowPos(self.hwnd_sprite, self.hwnd_garden, 0, 0, 0, 0, flags)
         else:
-            user32.SetWindowPos(self.hwnd_sprite, insert_after, 0, 0, 0, 0, flags)
+            user32.SetWindowPos(self.hwnd_sprite, base, 0, 0, 0, 0, flags)
         if self.swap_active and self.hwnd_swap:
             user32.SetWindowPos(self.hwnd_swap, HWND_TOPMOST, 0, 0, 0, 0, flags)
         self.last_raise = self.now()
@@ -1006,6 +1053,9 @@ class WindowGardenerEngine:
     def _update_garden(self, dt: float):
         if not self.hwnd_garden:
             return
+        if self.paused:
+            self._hide_garden()
+            return
 
         def can_host(h):
             return bool(h and user32.IsWindow(h) and user32.IsWindowVisible(h) and not user32.IsIconic(h) and not is_cloaked(h))
@@ -1024,31 +1074,58 @@ class WindowGardenerEngine:
                 self.garden_win = self.target
             gw = self.target if can_host(self.target) else self.garden_win
 
-        if not gw or self.paused or not can_host(gw):
-            self._hide_garden()
-            return
-        r = get_visual_rect(gw)
-        if not r or (r.right - r.left) < 140:
-            self._hide_garden()
-            return
+        if not gw or not can_host(gw):
+            gw = None
 
-        mon = user32.MonitorFromWindow(gw, MONITOR_DEFAULTTONEAREST)
+        dp = self.dpi / 96.0
+        # Following reference repo: maximized/top-snapped windows have no room above title bar -> drop garden to taskbar top!
+        if gw:
+            rr = get_visual_rect(gw)
+            m2 = user32.MonitorFromWindow(gw, MONITOR_DEFAULTTONEAREST)
+            mi2 = MONITORINFO()
+            mi2.cbSize = ctypes.sizeof(MONITORINFO)
+            need = self.garden_mgr.garden_h if self.garden_mgr.garden_h > 0 else int(round(34.0 * dp))
+            if rr and m2 and user32.GetMonitorInfoW(m2, ctypes.byref(mi2)) and (rr.top - mi2.rcMonitor.top) < (need + 2):
+                gw = None
+                self._update_edge()
+
         mi = MONITORINFO()
         mi.cbSize = ctypes.sizeof(MONITORINFO)
-        if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
-            self._hide_garden()
-            return
+        on_taskbar = False
+        if gw:
+            r = get_visual_rect(gw)
+            if not r or (r.right - r.left) < 140:
+                self._hide_garden()
+                return
+            mon = user32.MonitorFromWindow(gw, MONITOR_DEFAULTTONEAREST)
+            if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                self._hide_garden()
+                return
+            x0 = max(r.left, mi.rcMonitor.left)
+            x1 = min(r.right, mi.rcMonitor.right)
+            top_y = r.top
+        else:
+            mon = user32.MonitorFromPoint(POINT(int(self.x), int(self.edge_y)), MONITOR_DEFAULTTONEAREST)
+            if not mon:
+                mon = user32.MonitorFromPoint(POINT(0, 0), MONITOR_DEFAULTTONEAREST)
+            if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                self._hide_garden()
+                return
+            on_taskbar = True
+            x0 = mi.rcWork.left
+            x1 = mi.rcWork.right
+            top_y = mi.rcWork.bottom
+            gw = user32.GetShellWindow() or user32.GetDesktopWindow()
 
-        x0 = max(r.left, mi.rcMonitor.left)
-        x1 = min(r.right, mi.rcMonitor.right)
-        if x1 - x0 < 100:
+        if x1 - x0 < 100 or not gw:
             self._hide_garden()
             return
+        self.garden_host = gw
 
         eff_phase, eff_weather = self._current_env()
         xmas_mode = self.cfg.christmas_tree or (eff_weather == "snow") or self.cfg.christmas_outfit
         g = self.garden_mgr.ensure_garden(gw, self.now(), xmas_mode, lambda h: bool(user32.IsWindow(h)))
-        w_dip = int((r.right - r.left) * 96 / self.dpi)
+        w_dip = int((x1 - x0) * 96 / self.dpi)
         if g.width_dip == 0 or self.force_layout or abs(g.width_dip - w_dip) > 80:
             self.garden_mgr.layout_garden(g, w_dip, self.cfg.density, xmas_mode)
             self.force_layout = False
@@ -1056,18 +1133,10 @@ class WindowGardenerEngine:
 
         W = x1 - x0
         H = self.garden_mgr.garden_h
-        base_cat_h = self.sprites.actions["idle"][0].h if (self.sprites and self.sprites.actions.get("idle")) else 84
-        # Match cat's clamped top-of-screen floor so near-top & maximized windows still keep the garden/pond under the cat
-        g_bot = max(r.top, mi.rcMonitor.top + base_cat_h)
-        gy = g_bot - H
-        crop_top = max(0, mi.rcMonitor.top - gy)
-        vis_y = gy + crop_top
-        vis_h = H - crop_top
-        if vis_h < 12:
+        if not on_taskbar and top_y - H < mi.rcMonitor.top + 2:
             self._hide_garden()
             return
 
-        dp = self.dpi / 96.0
         self.garden_mgr.g_x0 = x0
         self.garden_mgr.g_strip_w = W
         self.garden_mgr.left_pad = int(22 * dp)
@@ -1077,12 +1146,21 @@ class WindowGardenerEngine:
             self.garden_mgr.left_pad = int(10 * dp)
             self.garden_mgr.band_w = max(10, W - self.garden_mgr.left_pad - 10)
 
-        if not self.dragging and self._is_covered((x0, vis_y, x1, g_bot), gw):
+        self.garden_top_y = top_y
+        if not on_taskbar and not self.dragging and self._is_covered((x0, top_y - H, x1, top_y), gw):
             self._hide_garden()
             return
 
+        prev_mode = self.garden_mode
+        want_mode = 1 if on_taskbar else 0
+        if want_mode != self.garden_mode:
+            self.garden_mode = want_mode
+            self.garden_fade_k = 0.0
+        if self.garden_fade_k < 1.0:
+            self.garden_fade_k = min(1.0, self.garden_fade_k + dt / 0.42)
+
         sdx, sup = self._fert_spout() if self.job == 8 else self._water_spout()
-        cat_on_sill = (self.target == gw) and not self.dragging and not self.drop_falling and not self.climb_up and not self.ledge_up
+        cat_on_sill = ((self.target == gw) or on_taskbar) and not self.dragging and not self.drop_falling and not self.climb_up and not self.ledge_up
         cat_moving = cat_on_sill and (self.state in ("crawl", "land", "leap") or self.swap_active)
         bgra_bytes = self.garden_mgr.render_strip(
             g, W, H, self.dpi, self.cfg.lawn,
@@ -1091,16 +1169,16 @@ class WindowGardenerEngine:
             cat_on_sill=cat_on_sill, cat_moving=cat_moving,
             pond_mode=self.cfg.pond_mode,
             time_phase=eff_phase, weather=eff_weather,
+            fade_k=self.garden_fade_k,
         )
-        if crop_top > 0:
-            bgra_bytes = bgra_bytes[crop_top * W * 4:]
-        self.garden_surf.push_bytes(self.hwnd_garden, x0, vis_y, W, vis_h, bgra_bytes)
-        need_raise = (not self.garden_visible) or (gw != self._last_garden_hwnd)
+        self.garden_surf.push_bytes(self.hwnd_garden, x0, top_y - H, W, H, bgra_bytes)
+        need_raise = (not self.garden_visible) or (gw != self._last_garden_hwnd) or (want_mode != prev_mode)
         self._last_garden_hwnd = gw
         if not self.garden_visible:
             user32.ShowWindow(self.hwnd_garden, SW_SHOWNOACTIVATE)
             self.garden_visible = True
-        if need_raise:
+            self._raise_stack()
+        elif need_raise:
             self._raise_stack()
 
     def _hide_garden(self):
@@ -1110,7 +1188,7 @@ class WindowGardenerEngine:
 
     def _switch_to_target(self, new_target, pnow: float, garden_interval: float, enter_climb: bool = True):
         """Attach cat & garden strip cleanly to new_target in a single atomic transition."""
-        self.stay_win = None
+        self._set_stay_win(None)
         self.target = new_target
         self.garden_win = new_target
         self.job = 0
@@ -1158,13 +1236,20 @@ class WindowGardenerEngine:
                 self._last_env_sig = env_sig
                 self.panel._push()
 
-        # Target window polling
-        if not self.swap_active and now - self.last_target_check > 150 and now >= self.target_hold_until and not self.walk_home and not self.climb_up:
+        # Target window polling (matching reference window-gardener StaySameWindow + PickTarget logic)
+        if not self.swap_active and now - self.last_target_check > 250 and now >= self.target_hold_until and not self.walk_home and not self.climb_up:
             self.last_target_check = now
             t = self._pick_target()
             if not t:
                 self._update_edge()
-            elif (not self.target and t != self.stay_win) or (self.target and t != self.target):
+            elif not self.target:
+                if self.stay_win and (not self._stay_same_window() or now > self.stay_until):
+                    self._set_stay_win(None)
+                if t != self.stay_win:
+                    self._switch_to_target(t, pnow, garden_interval, enter_climb=True)
+                else:
+                    self._update_edge()
+            elif t != self.target:
                 self._switch_to_target(t, pnow, garden_interval, enter_climb=True)
             else:
                 self._update_edge()
@@ -1226,14 +1311,15 @@ class WindowGardenerEngine:
                 land, land_top = self._find_edge_below(cx, cy)
                 if land:
                     self.target = land
-                    self.stay_win = None
+                    self._set_stay_win(None)
                     self.edge_y = land_top
                     self._update_edge()
                 else:
                     wa = get_work_area()
                     self.target = None
-                    self.stay_win = self.garden_win if (self.garden_win and user32.IsWindow(self.garden_win) and not user32.IsIconic(self.garden_win)) else self._pick_target()
-                    self.edge_y = wa.bottom
+                    stay_h = self.garden_win if (self.garden_win and user32.IsWindow(self.garden_win) and not user32.IsIconic(self.garden_win)) else self._pick_target()
+                    self._set_stay_win(stay_h)
+                    self.edge_y = self._desk_floor_y(wa.bottom)
                     self.edge_x0 = wa.left + 40
                     self.edge_x1 = wa.right - 40
                 self.x = max(float(self.edge_x0), min(float(self.edge_x1), self.x))
@@ -1559,11 +1645,9 @@ class WindowGardenerEngine:
                         f_obj = ga.fishes[self.job_plant]
                         if self.job == 10:
                             f_obj.caught = max(f_obj.caught, 1.2)
-                            for other in ga.fishes:
-                                other.scared = max(other.scared, 1.2)
                         else:
                             self.garden_mgr.pond_splash_x = self.garden_mgr.fish_world_x(ga, self.job_plant, self.x) - self.garden_mgr.g_x0
-                            f_obj.scared = max(f_obj.scared, 1.2)
+                            f_obj.scared = max(f_obj.scared, 0.65)
                     self.job = 0
                     self.job_plant = -1
                     self.job_win = None
