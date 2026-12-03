@@ -115,6 +115,28 @@ class CatAndGardenSimulationTest {
     }
 
     @Test
+    fun pondFishSpeedStaysCalmAcrossNarrowMediumAndWideStrips() {
+        for ((wDp, bandW) in listOf(220 to 160f, 520 to 440f, 960 to 880f, 1400 to 1260f)) {
+            val g = GardenSimulation(Random(17))
+            g.leftPadPx = 16f
+            g.bandWidthPx = bandW
+            g.ensurePondFish(wDp)
+            val dt = 1f / 60f
+            var prev = g.fishes.map { it.u }
+            var maxDpPerSec = 0f
+            repeat(240) {
+                g.advancePond(dt, wDp, 96, 1f, 0.75f, 0, 0, null, false)
+                for (i in g.fishes.indices) {
+                    val spd = kotlin.math.abs(g.fishes[i].u - prev[i]) * bandW / dt
+                    if (spd > maxDpPerSec) maxDpPerSec = spd
+                }
+                prev = g.fishes.map { it.u }
+            }
+            assertTrue("Fish exceeded calm dp/s cap at width=$wDp: $maxDpPerSec", maxDpPerSec <= 18.0f)
+        }
+    }
+
+    @Test
     fun dragDropGravityClimbsBackToSillAndSwapDuelCompletes() {
         val g = GardenSimulation(Random(1))
         g.layoutPlants(900, 1, false, 1000L)

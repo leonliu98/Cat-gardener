@@ -386,7 +386,8 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                 f.vx = -abs(f.vx) * 0.5f
                 f.dir = -1
             }
-            val pxVxDp = abs(f.vx) * effBand / max(0.5f, density)
+            val activeBand = if (bandWidthPx > 0f) max(40f * density, bandWidthPx) else effBand
+            val pxVxDp = abs(f.vx) * activeBand / max(0.5f, density)
             f.tailPhase += stepDt * (3.6f + pxVxDp * 0.14f + if (f.scared > 0f) 1.8f else 0f)
         }
 

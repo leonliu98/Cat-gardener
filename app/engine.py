@@ -1624,7 +1624,13 @@ class WindowGardenerEngine:
             jw = self.job_win if (self.job_win and user32.IsWindow(self.job_win)) else self.target
             ga = self.garden_mgr.gardens.get(jw)
             if ga and self.cfg.pond_mode:
-                self.garden_mgr.ensure_pond_fish(ga, max(300, int((self.edge_x1 - self.edge_x0) * 96 / max(1, self.dpi))))
+                if self.garden_mgr.g_strip_w > 0 and self.garden_host == jw:
+                    pond_w_dip = int(self.garden_mgr.g_strip_w * 96 / max(1, self.dpi))
+                elif ga.width_dip > 0:
+                    pond_w_dip = ga.width_dip
+                else:
+                    pond_w_dip = max(300, int((self.edge_x1 - self.edge_x0) * 96 / max(1, self.dpi)))
+                self.garden_mgr.ensure_pond_fish(ga, pond_w_dip)
                 if self.job == 0 and now >= self.next_job_time and not self.hovering and self.state in ("idle", "crawl"):
                     fi = self.garden_mgr.catchable_fish(ga)
                     if fi >= 0 and random.randint(0, 99) < 62:

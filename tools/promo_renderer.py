@@ -1,16 +1,32 @@
-"""Steam Store promotional assets & shared scene renderer for Cat-gardener."""
+"""Steam Store promotional assets & real-engine scene renderer for Cat-gardener."""
 import math
 import os
 import random
+import sys
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-PROJ = r"d:\Antigravity\window-gardener"
+PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJ not in sys.path:
+    sys.path.insert(0, PROJ)
+
+from app.assets import (  # noqa: E402
+    HAT_SPEC,
+    PLANT_SPEC,
+    Bitmap,
+    CatSpriteSet,
+    PlantAndDecorAssets,
+)
+from app.config import AppConfig  # noqa: E402
+from app.environment import tint_cat_bgra_copy  # noqa: E402
+from app.garden import Garden, GardenManager, PlantInst, WaterBit  # noqa: E402
+from app.panel import SettingsPanel  # noqa: E402
+
 ASSETS_DIR = os.path.join(PROJ, "assets")
 OUTLINE = (74, 46, 30, 255)
 CREAM = (255, 251, 241, 255)
 CARD_BG = (255, 253, 247, 255)
 MINT = (110, 187, 143, 255)
-MINT_BRIGHT = (140, 216, 176, 255)
 GOLD = (238, 186, 76, 255)
 CORAL = (232, 106, 96, 255)
 
@@ -24,7 +40,7 @@ BREED_LABELS = [
     ("ragdoll", "布偶猫", "Ragdoll"),
 ]
 
-_FONT_CACHE = {}
+_FONT_CACHE: dict[tuple[int, str], ImageFont.FreeTypeFont] = {}
 
 
 def get_font(size: int, kind: str = "bold") -> ImageFont.FreeTypeFont:
@@ -40,7 +56,7 @@ def get_font(size: int, kind: str = "bold") -> ImageFont.FreeTypeFont:
     p = paths.get(kind, paths["bold"])
     if not os.path.isfile(p):
         p = paths["bold"]
-    f = ImageFont.truetype(p, size)
+    f = ImageFont.truetype(p, max(8, int(size)))
     _FONT_CACHE[key] = f
     return f
 
@@ -61,119 +77,326 @@ def fit_cover(im: Image.Image, w: int, h: int) -> Image.Image:
     return scaled.crop((x0, y0, x0 + w, y0 + h))
 
 
+def premul_bgra_to_pil(bgra: np.ndarray) -> Image.Image:
+    """Convert premultiplied uint8 BGRA buffer cleanly to straight-alpha PIL Image."""
+    h, w, _ = bgra.shape
+    a = bgra[..., 3:4].astype(np.float32)
+    mask = a[..., 0] > 0
+    rgb = np.zeros((h, w, 3), dtype=np.uint8)
+    if np.any(mask):
+        denom = np.maximum(a, 1.0)
+        b = bgra[..., 0:1].astype(np.float32) * (255.0 / denom)
+        g = bgra[..., 1:2].astype(np.float32) * (255.0 / denom)
+        r = bgra[..., 2:3].astype(np.float32) * (255.0 / denom)
+        rgb[..., 0:1] = np.where(mask[..., None], np.clip(np.round(r), 0, 255), 0).astype(np.uint8)
+        rgb[..., 1:2] = np.where(mask[..., None], np.clip(np.round(g), 0, 255), 0).astype(np.uint8)
+        rgb[..., 2:3] = np.where(mask[..., None], np.clip(np.round(b), 0, 255), 0).astype(np.uint8)
+    rgba = np.concatenate([rgb, bgra[..., 3:4]], axis=2)
+    return Image.fromarray(rgba, mode="RGBA")
+
+
+def _tint_bg_plate(base: Image.Image, mult_rgb: tuple[float, float, float], sky_tint: tuple[int, int, int, int]) -> Image.Image:
+    arr = np.array(base.convert("RGBA"), dtype=np.float32)
+    arr[..., 0] = np.clip(arr[..., 0] * mult_rgb[0], 0, 255)
+    arr[..., 1] = np.clip(arr[..., 1] * mult_rgb[1], 0, 255)
+    arr[..., 2] = np.clip(arr[..., 2] * mult_rgb[2], 0, 255)
+    out = Image.fromarray(arr.astype(np.uint8), mode="RGBA")
+    if sky_tint[3] > 0:
+        ov = Image.new("RGBA", out.size, sky_tint)
+        out.alpha_composite(ov)
+    return out
+
+
 def load_bg_plates() -> dict[str, Image.Image]:
     sun_p = os.path.join(PROJ, "promo", "_bg", "sunlit_desk_bg.jpg")
     if os.path.isfile(sun_p):
         sun = fit_cover(Image.open(sun_p), 1920, 1080)
     else:
-        sun = Image.new("RGBA", (1920, 1080), (252, 244, 228, 255))
+        sun = Image.new("RGBA", (1920, 1080), (242, 232, 214, 255))
 
-    # Craft dreamy storybook winter evening sky with warm golden fairy bokeh & distant snow hills
-    win = Image.new("RGBA", (1920, 1080), (26, 44, 68, 255))
+    dawn = _tint_bg_plate(sun, (1.02, 0.94, 0.98), (255, 206, 224, 34))
+    dusk = _tint_bg_plate(sun, (0.76, 0.62, 0.56), (94, 52, 68, 86))
+
+    # Dreamy winter evening sky with warm golden fairy bokeh & distant snow hills
+    win = Image.new("RGBA", (1920, 1080), (24, 38, 62, 255))
     dr = ImageDraw.Draw(win)
     for y in range(1080):
         t = y / 1080.0
-        r = int(24 + 28 * t + 14 * (t ** 2))
-        g = int(42 + 44 * t)
-        b = int(74 + 46 * t)
+        r = int(20 + 26 * t + 12 * (t ** 2))
+        g = int(34 + 42 * t)
+        b = int(66 + 44 * t)
         dr.line([(0, y), (1920, y)], fill=(r, g, b, 255))
 
     rng = random.Random(77)
     bokeh = Image.new("RGBA", (1920, 1080), (0, 0, 0, 0))
     bdr = ImageDraw.Draw(bokeh)
-    for _ in range(55):
+    for _ in range(48):
         bx = rng.randint(40, 1880)
         by = rng.randint(40, 920)
-        br = rng.randint(18, 68)
-        col = rng.choice([(255, 224, 138, 70), (255, 198, 128, 62), (176, 228, 255, 52), (242, 136, 128, 48)])
+        br = rng.randint(18, 64)
+        col = rng.choice([(255, 224, 138, 56), (255, 198, 128, 48), (168, 220, 255, 42)])
         bdr.ellipse([bx - br, by - br, bx + br, by + br], fill=col)
     bokeh = bokeh.filter(ImageFilter.GaussianBlur(radius=18))
     win.alpha_composite(bokeh)
 
-    # Distant soft snowy pine silhouettes & twinkling stars
     sdr = ImageDraw.Draw(win)
-    for _ in range(80):
+    for _ in range(75):
         sx = rng.randint(30, 1890)
         sy = rng.randint(25, 480)
         sr = rng.choice((1, 2, 2, 3))
-        sdr.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(246, 250, 255, rng.randint(130, 230)))
+        sdr.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(246, 250, 255, rng.randint(120, 220)))
     hill1 = [(0, 1080), (0, 860), (360, 810), (740, 870), (1180, 795), (1580, 855), (1920, 820), (1920, 1080)]
     sdr.polygon(hill1, fill=(38, 64, 92, 235))
     hill2 = [(0, 1080), (0, 920), (420, 880), (860, 945), (1320, 890), (1720, 935), (1920, 905), (1920, 1080)]
     sdr.polygon(hill2, fill=(224, 236, 248, 220))
-    win = win.filter(ImageFilter.GaussianBlur(radius=1.2))
-    return {"sun": sun, "winter": win}
+    win = win.filter(ImageFilter.GaussianBlur(radius=1.0))
+
+    return {"sun": sun, "dawn": dawn, "dusk": dusk, "winter": win, "night": win}
 
 
-class PromoSpriteBank:
-    """Loads scaled real sprites cleanly for promos and high-FPS trailer frames."""
+class RealPromoRenderer:
+    """Renders 100% genuine in-app GardenManager strips, tinted CatSpriteSet cats, and SettingsPanel."""
 
-    def __init__(self):
-        self.cats: dict[tuple[str, bool, str, int, bool], Image.Image] = {}
-        self.plants: dict[tuple[int, int, int], Image.Image] = {}
-        self.trees: dict[tuple[int, int], Image.Image] = {}
-        self.bubbles: dict[tuple[str, int], Image.Image] = {}
+    def __init__(self, dpi: int = 168, cat_mul: float = 1.56, plant_mul: float = 1.49):
+        self.dpi = dpi
+        self.dp = dpi / 96.0
+        self.cat_mul = cat_mul
+        self.plant_mul = plant_mul
+        self.cat_scale = (41.0 * self.dp) / HAT_SPEC * cat_mul
+        self.plant_scale = (30.0 * self.dp) / PLANT_SPEC * plant_mul
+        self.assets = PlantAndDecorAssets()
+        self.garden_h = self.assets.rebuild(self.plant_scale, self.cat_scale, dpi)
+        self._cats: dict[tuple[str, bool, int], CatSpriteSet] = {}
+        self._cat_pil_cache: dict[tuple, Image.Image] = {}
+        self._bubbles: dict[tuple[str, int], Image.Image] = {}
 
-    def cat(self, breed: str, xmas: bool, act: str, fi: int, h_px: int, flip: bool = False) -> Image.Image:
-        # Note we key by target height scaled against idle/f01 reference (150px base packed height)
-        # so scaling across ALL actions keeps uniform chibi proportions matching in-game HAT_SPEC!
-        key = (breed, xmas, act, fi, flip, h_px)
-        if key in self.cats:
-            return self.cats[key]
-        out_dir = "xmas" if xmas else "normal"
-        path = os.path.join(ASSETS_DIR, "cats", breed, out_dir, act, f"f{fi + 1:02d}.png")
-        if not os.path.isfile(path):
-            path = os.path.join(ASSETS_DIR, "cats", breed, out_dir, act, "f01.png")
-        im = Image.open(path).convert("RGBA")
-        # Scale by unified factor anchored on standard idle packed height (150px)
-        mul = h_px / 150.0
-        nw = max(4, int(round(im.width * mul)))
-        nh = max(4, int(round(im.height * mul)))
-        sim = im.resize((nw, nh), Image.Resampling.LANCZOS)
-        if flip:
-            sim = sim.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        self.cats[key] = sim
-        return sim
+    def cat_set(self, breed: str, xmas: bool = False, dpi: int | None = None) -> CatSpriteSet:
+        d = self.dpi if dpi is None else dpi
+        key = (breed, xmas, d)
+        hit = self._cats.get(key)
+        if hit is None:
+            sc = (41.0 * (d / 96.0)) / HAT_SPEC * self.cat_mul
+            hit = CatSpriteSet(breed, xmas, sc)
+            self._cats[key] = hit
+        return hit
 
-    def plant(self, sp: int, st: int, unit_h: int) -> Image.Image:
-        key = (sp, st, unit_h)
-        if key in self.plants:
-            return self.plants[key]
-        p_idx = sp * 3 + st + 1
-        path = os.path.join(ASSETS_DIR, "plants", f"p{p_idx}.png")
-        im = Image.open(path).convert("RGBA")
-        stage_boost = (1.45, 1.15, 1.00)
-        wheat_boost = (1.50, 1.30, 1.35)
-        tree_boost = (1.85, 2.20, 2.68)
-        boost = wheat_boost[st] if sp == 8 else (tree_boost[st] if sp in (9, 10, 11) else stage_boost[st])
-        s = (unit_h / 200.0) * boost
-        nw = max(4, int(round(im.width * s)))
-        nh = max(4, int(round(im.height * s)))
-        sim = im.resize((nw, nh), Image.Resampling.LANCZOS)
-        self.plants[key] = sim
-        return sim
+    def cat_pil(
+        self,
+        breed: str,
+        xmas: bool,
+        act: str,
+        fi: int,
+        flip: bool = False,
+        time_phase: str = "noon",
+        weather: str = "sunny",
+        dpi: int | None = None,
+    ) -> Image.Image:
+        d = self.dpi if dpi is None else dpi
+        key = (breed, xmas, act, fi, flip, time_phase, weather, d)
+        hit = self._cat_pil_cache.get(key)
+        if hit is not None:
+            return hit
+        bmp: Bitmap = self.cat_set(breed, xmas, d).frame(act, fi, flip=flip)
+        bgra = bmp.bgra if (time_phase == "noon" and weather != "rain") else tint_cat_bgra_copy(bmp.bgra, time_phase, weather)
+        im = premul_bgra_to_pil(bgra)
+        self._cat_pil_cache[key] = im
+        return im
 
-    def tree(self, fi: int, unit_h: int) -> Image.Image:
-        key = (fi, unit_h)
-        if key in self.trees:
-            return self.trees[key]
-        path = os.path.join(ASSETS_DIR, "christmas", f"tree_f{fi + 1:02d}.png")
-        im = Image.open(path).convert("RGBA")
-        s = (unit_h / 200.0) * 2.15
-        sim = im.resize((max(8, int(round(im.width * s))), max(8, int(round(im.height * s)))), Image.Resampling.LANCZOS)
-        self.trees[key] = sim
-        return sim
-
-    def bubble(self, kind: str, w_px: int) -> Image.Image:
-        key = (kind, w_px)
-        if key in self.bubbles:
-            return self.bubbles[key]
+    def bubble_pil(self, kind: str, dpi: int | None = None) -> Image.Image | None:
+        d = self.dpi if dpi is None else dpi
+        key = (kind, d)
+        if key in self._bubbles:
+            return self._bubbles[key]
         path = os.path.join(ASSETS_DIR, "christmas", f"bubble_{kind}.png")
+        if not os.path.isfile(path):
+            return None
+        dp = d / 96.0
+        target_w = max(24, int(round(56.0 * dp)))
         im = Image.open(path).convert("RGBA")
-        h_px = max(8, int(round(im.height * w_px / max(1, im.width))))
-        sim = im.resize((w_px, h_px), Image.Resampling.LANCZOS)
-        self.bubbles[key] = sim
+        target_h = max(12, int(round(im.height * target_w / max(1, im.width))))
+        sim = im.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        self._bubbles[key] = sim
         return sim
+
+    def create_manager(self, W: int, xmas_tree: bool = False, dpi: int | None = None) -> tuple[GardenManager, Garden]:
+        d = self.dpi if dpi is None else dpi
+        dp = d / 96.0
+        if d == self.dpi:
+            ass = self.assets
+            gh = self.garden_h
+        else:
+            ass = PlantAndDecorAssets()
+            cs = (41.0 * dp) / HAT_SPEC * self.cat_mul
+            ps = (30.0 * dp) / PLANT_SPEC * self.plant_mul
+            gh = ass.rebuild(ps, cs, d)
+        gm = GardenManager(ass)
+        gm.garden_h = gh
+        gm.g_x0 = 0
+        gm.g_strip_w = W
+        gm.left_pad = int(22 * dp)
+        btn_w = int((168 if xmas_tree else 118) * dp)
+        gm.band_w = W - gm.left_pad - btn_w
+        if gm.band_w < 40:
+            gm.left_pad = int(10 * dp)
+            gm.band_w = max(10, W - gm.left_pad - 10)
+        g = Garden(hwnd=1, species=9)
+        return gm, g
+
+    def populate_garden(
+        self,
+        gm: GardenManager,
+        g: Garden,
+        plants_spec: list[tuple[int, int, float, float, float]],  # (sp, stage, u, water, fert)
+        seed: int = 42,
+    ):
+        g.plants.clear()
+        for sp, st, u, water, fert in plants_spec:
+            g.plants.append(PlantInst(sp=sp, stage=st, u=u, y_jit=0.0, water=water, grow=0.5, pop=0.0, wet=0.0, fert=fert))
+        gm.ensure_pond_fish(g, max(300, int(gm.g_strip_w * 96 / max(1, self.dpi))))
+
+    def compose_strip_with_cat(
+        self,
+        canvas: Image.Image,
+        gm: GardenManager,
+        g: Garden,
+        x0: int,
+        sill_y: int,
+        cat_specs: list[dict],
+        lawn: float = 0.78,
+        xmas_tree: bool = False,
+        snow_enabled: bool = False,
+        dt: float = 1.0 / 60.0,
+        pond_mode: bool = False,
+        time_phase: str = "noon",
+        weather: str = "sunny",
+        dpi: int | None = None,
+        pour_front: bool = False,
+    ):
+        d = self.dpi if dpi is None else dpi
+        dp = d / 96.0
+        W = gm.g_strip_w
+        H = gm.garden_h
+        gm.g_x0 = x0
+
+        # Use primary cat (first spec) to drive authentic GardenManager interactions
+        pcat = cat_specs[0] if cat_specs else None
+        job = pcat.get("job", 0) if pcat else 0
+        job_plant = pcat.get("job_plant", -1) if pcat else -1
+        cat_frame = pcat.get("fi", 0) if pcat else 0
+        cat_x = pcat.get("x", float(x0 + W // 2)) if pcat else float(x0)
+        cat_on_sill = bool(pcat and pcat.get("on_sill", True))
+        cat_moving = bool(pcat and pcat.get("moving", False))
+
+        spout_dx, spout_up = 0, 0
+        if pcat:
+            act = pcat.get("act", "idle")
+            if act in ("water", "fertilize"):
+                cb = self.cat_set(pcat["breed"], pcat.get("xmas", False), d).frame(act, 0)
+                if act == "water":
+                    spout_dx = int(round((0.89 - 0.5) * cb.w))
+                    spout_up = int(round(0.28 * cb.h))
+                else:
+                    fl_s = -1 if pcat.get("flip", False) else 1
+                    spout_dx = fl_s * int(round(0.32 * cb.w))
+                    spout_up = int(round(0.25 * cb.h))
+
+        bgra = gm.render_strip(
+            g, W, H, d, lawn, xmas_tree, snow_enabled, dt,
+            job, job_plant, cat_frame, cat_x, spout_dx, spout_up,
+            cat_on_sill=cat_on_sill, cat_moving=cat_moving,
+            pond_mode=pond_mode, time_phase=time_phase, weather=weather,
+            fade_k=1.0, as_array=True,
+        )
+        strip_im = premul_bgra_to_pil(bgra)
+
+        def _draw_cats():
+            for c in cat_specs:
+                cim = self.cat_pil(
+                    c["breed"], c.get("xmas", False), c.get("act", "idle"),
+                    c.get("fi", 0), flip=c.get("flip", False),
+                    time_phase=time_phase, weather=weather, dpi=d,
+                )
+                cx = int(round(c["x"] - cim.width / 2.0))
+                cy = int(round(sill_y + c.get("y_off", 0.0) - cim.height))
+                canvas.alpha_composite(cim, (cx, cy))
+                bub_name = c.get("bubble")
+                if bub_name:
+                    bim = self.bubble_pil(bub_name, d)
+                    if bim is not None:
+                        bob = int(round(c.get("bob_px", 0.0)))
+                        bx = int(round(c["x"] - bim.width / 2.0))
+                        by = cy - bim.height - max(2, int(round(3 * dp))) + bob
+                        canvas.alpha_composite(bim, (bx, by))
+
+        if pour_front:
+            _draw_cats()
+            canvas.alpha_composite(strip_im, (x0, sill_y - H))
+        else:
+            canvas.alpha_composite(strip_im, (x0, sill_y - H))
+            _draw_cats()
+
+
+def render_real_settings_panel(
+    cfg_overrides: dict | None = None,
+    weather_status: str = "中午 · 晴 18°C",
+    dpi: int = 104,
+    has_live_weather: bool = True,
+) -> Image.Image:
+    """Render the actual cream-paper SettingsPanel UI using app.panel.SettingsPanel._draw_bgra."""
+    cfg = AppConfig()
+    cfg.breed = "black"
+    cfg.pond_mode = False
+    cfg.time_mode = "auto"
+    cfg.weather_mode = "auto"
+    cfg.fps = 60
+    cfg.cat_mul = 1.56
+    cfg.plant_mul = 1.49
+    cfg.lawn = 0.75
+    if cfg_overrides:
+        for k, v in cfg_overrides.items():
+            setattr(cfg, k, v)
+
+    class _MockWeatherClient:
+        def snapshot(self):
+            return {"fetching": False, "has_live": has_live_weather, "weather": "sunny"}
+
+        def status_text(self, time_mode: str, weather_mode: str) -> str:
+            return weather_status
+
+    class _MockEngine:
+        def __init__(self):
+            self.cfg = cfg
+            self.weather_client = _MockWeatherClient()
+
+        @staticmethod
+        def now() -> int:
+            return 10000
+
+    p = object.__new__(SettingsPanel)
+    p.engine = _MockEngine()
+    p.dpi = dpi
+    p.w = p._dip(340)
+    p.h = p._dip(640)
+    p.hover_id = None
+    p.drag_slider = -1
+    p.reset_flash_until = 0
+    p.target_hwnd = None
+    p._rgba_cache = None
+    p.hits = {}
+    p.slider_tracks = []
+    p._build_layout()
+    p._draw_bgra()
+    panel_im = Image.fromarray(p._rgba_cache, mode="RGBA")
+    # Wrap cleanly in soft window drop shadow
+    pad = 22
+    framed = Image.new("RGBA", (panel_im.width + pad * 2, panel_im.height + pad * 2), (0, 0, 0, 0))
+    sh = Image.new("RGBA", framed.size, (0, 0, 0, 0))
+    sdr = ImageDraw.Draw(sh)
+    sdr.rounded_rectangle([pad + 4, pad + 8, pad + panel_im.width + 4, pad + panel_im.height + 10], radius=18, fill=(32, 22, 16, 78))
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=10))
+    framed.alpha_composite(sh)
+    framed.alpha_composite(panel_im, (pad, pad))
+    return framed
 
 
 def draw_shadow_rounded(
@@ -182,20 +405,138 @@ def draw_shadow_rounded(
     radius: int,
     fill,
     outline=OUTLINE,
-    stroke_w: int = 4,
-    shadow_offset: tuple[int, int] = (0, 12),
-    shadow_alpha: int = 56,
+    stroke_w: int = 3,
+    shadow_offset: tuple[int, int] = (0, 10),
+    shadow_alpha: int = 58,
 ):
     x0, y0, x1, y1 = box
     if shadow_alpha > 0:
-        sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        sdr = ImageDraw.Draw(sh)
         sx, sy = shadow_offset
-        sdr.rounded_rectangle([x0 + sx, y0 + sy, x1 + sx, y1 + sy], radius=radius, fill=(45, 28, 18, shadow_alpha))
-        sh = sh.filter(ImageFilter.GaussianBlur(radius=14))
-        canvas.alpha_composite(sh)
+        pad = 36
+        lx0 = max(0, x0 + min(0, sx) - pad)
+        ly0 = max(0, y0 + min(0, sy) - pad)
+        lx1 = min(canvas.width, x1 + max(0, sx) + pad)
+        ly1 = min(canvas.height, y1 + max(0, sy) + pad)
+        if lx1 > lx0 and ly1 > ly0:
+            sh = Image.new("RGBA", (lx1 - lx0, ly1 - ly0), (0, 0, 0, 0))
+            sdr = ImageDraw.Draw(sh)
+            sdr.rounded_rectangle(
+                [x0 + sx - lx0, y0 + sy - ly0, x1 + sx - lx0, y1 + sy - ly0],
+                radius=radius, fill=(28, 22, 18, shadow_alpha),
+            )
+            sh = sh.filter(ImageFilter.GaussianBlur(radius=14))
+            canvas.alpha_composite(sh, (lx0, ly0))
     dr = ImageDraw.Draw(canvas)
     dr.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=stroke_w)
+
+
+def draw_windows_app_frame(
+    canvas: Image.Image,
+    box: tuple[int, int, int, int],
+    title: str,
+    theme: str = "vscode",
+    content: str = "code",
+):
+    """Draw a clean Windows 11 style application window with right-aligned ─ □ × caption buttons."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    is_dark = (theme == "vscode")
+    body_col = (30, 32, 38, 250) if is_dark else (250, 249, 246, 250)
+    bar_col = (44, 46, 54, 255) if is_dark else (238, 236, 232, 255)
+    border_col = (68, 72, 82, 255) if is_dark else (184, 178, 170, 255)
+    fg_col = (228, 232, 240, 255) if is_dark else (48, 44, 40, 255)
+    bar_h = max(34, min(42, int(h * 0.11)))
+
+    draw_shadow_rounded(canvas, box, radius=10, fill=body_col, outline=border_col, stroke_w=2, shadow_offset=(0, 12), shadow_alpha=72)
+    dr = ImageDraw.Draw(canvas)
+    dr.rounded_rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + bar_h], radius=9, fill=bar_col)
+    dr.rectangle([x0 + 1, y0 + bar_h // 2, x1 - 1, y0 + bar_h], fill=bar_col)
+    dr.line([(x0 + 1, y0 + bar_h), (x1 - 1, y0 + bar_h)], fill=border_col, width=1)
+
+    # Left small app badge + title
+    badge_c = (0, 122, 204, 255) if is_dark else (86, 168, 122, 255)
+    dr.rounded_rectangle([x0 + 14, y0 + bar_h // 2 - 8, x0 + 30, y0 + bar_h // 2 + 8], radius=4, fill=badge_c)
+    dr.text((x0 + 40, y0 + bar_h // 2), title, font=get_font(15, "bold"), fill=fg_col, anchor="lm")
+
+    # Right Windows caption buttons (─, □, ×) matching Windows btn_zone (~126px)
+    bw = 40
+    bx_close = x1 - bw
+    bx_max = x1 - bw * 2
+    bx_min = x1 - bw * 3
+    cy = y0 + bar_h // 2
+    # Minimize ─
+    dr.line([(bx_min + 14, cy + 2), (bx_min + 26, cy + 2)], fill=fg_col, width=2)
+    # Maximize □
+    dr.rectangle([bx_max + 14, cy - 5, bx_max + 25, cy + 5], outline=fg_col, width=2)
+    # Close ×
+    dr.line([(bx_close + 14, cy - 5), (bx_close + 25, cy + 5)], fill=fg_col, width=2)
+    dr.line([(bx_close + 25, cy - 5), (bx_close + 14, cy + 5)], fill=fg_col, width=2)
+
+    cy0 = y0 + bar_h + 14
+    if content == "code" and is_dark:
+        sb_w = int(w * 0.21)
+        dr.rectangle([x0 + 2, y0 + bar_h + 1, x0 + sb_w, y1 - 2], fill=(24, 25, 30, 255))
+        for k in range(10):
+            ry = cy0 + k * 26
+            if ry + 12 > y1 - 16:
+                break
+            dr.rounded_rectangle([x0 + 18, ry, x0 + sb_w - 20 - (k % 3) * 16, ry + 10], radius=4, fill=(78, 86, 102, 180))
+        colors = [(198, 120, 221, 195), (97, 175, 239, 195), (152, 195, 121, 195), (229, 192, 123, 195)]
+        for k in range(13):
+            ry = cy0 + k * 27
+            if ry + 12 > y1 - 18:
+                break
+            indent = 22 + ((k % 4 in (1, 2)) * 24)
+            lx = x0 + sb_w + indent
+            for seg in range(2 + (k % 3)):
+                sw = 42 + ((k * 37 + seg * 53) % 98)
+                if lx + sw > x1 - 24:
+                    break
+                dr.rounded_rectangle([lx, ry, lx + sw, ry + 11], radius=4, fill=colors[(k + seg) % len(colors)])
+                lx += sw + 12
+    else:
+        card_cols = [(236, 245, 239, 255), (253, 244, 228, 255), (236, 242, 252, 255)] if not is_dark else [(42, 46, 56, 255), (46, 44, 54, 255), (40, 48, 56, 255)]
+        pad = 22
+        cw = (w - pad * 3) // 2
+        for col_i in range(2):
+            bx = x0 + pad + col_i * (cw + pad)
+            for row_i in range(3):
+                by = cy0 + row_i * 102
+                if by + 84 > y1 - 14:
+                    break
+                dr.rounded_rectangle([bx, by, bx + cw, by + 84], radius=10, fill=card_cols[(col_i + row_i) % 3])
+                bar_f = (196, 188, 176, 175) if not is_dark else (112, 120, 138, 175)
+                dr.rounded_rectangle([bx + 16, by + 18, bx + cw - 36, by + 30], radius=5, fill=bar_f)
+                dr.rounded_rectangle([bx + 16, by + 44, bx + cw - 72, by + 54], radius=5, fill=bar_f)
+
+
+def draw_windows_taskbar(canvas: Image.Image, time_str: str = "14:20", dark: bool = False):
+    w, h = canvas.size
+    tb_h = 46
+    y0 = h - tb_h
+    bg = (28, 30, 36, 238) if dark else (240, 243, 248, 238)
+    line_c = (64, 68, 78, 255) if dark else (206, 210, 218, 255)
+    fg = (232, 236, 244, 255) if dark else (38, 42, 48, 255)
+    ov = Image.new("RGBA", (w, tb_h), bg)
+    canvas.alpha_composite(ov, (0, y0))
+    dr = ImageDraw.Draw(canvas)
+    dr.line([(0, y0), (w, y0)], fill=line_c, width=1)
+
+    # Centered Windows 11 app icons
+    cx = w // 2
+    # Start icon
+    sx = cx - 96
+    for dx in (0, 11):
+        for dy in (0, 11):
+            dr.rectangle([sx + dx, y0 + 13 + dy, sx + dx + 9, y0 + 13 + dy + 9], fill=(0, 120, 212, 255))
+    icon_cols = [(72, 168, 238, 255), (242, 194, 78, 255), (110, 187, 143, 255), (96, 125, 198, 255)]
+    for i, c in enumerate(icon_cols):
+        ix = cx - 44 + i * 38
+        dr.rounded_rectangle([ix, y0 + 11, ix + 24, y0 + 35], radius=6, fill=c)
+
+    # Right tray clock & cat tray status dot
+    dr.ellipse([w - 118, y0 + 18, w - 106, y0 + 30], fill=MINT, outline=OUTLINE, width=2)
+    dr.text((w - 58, y0 + 23), time_str, font=get_font(14, "bold"), fill=fg, anchor="mm")
 
 
 def draw_text_outlined(
@@ -211,704 +552,446 @@ def draw_text_outlined(
     dr.text(xy, text, font=font, fill=fill, stroke_width=stroke_w, stroke_fill=stroke_fill, anchor=anchor)
 
 
-def draw_game_logo(canvas: Image.Image, cx: int, cy: int, scale: float = 1.0, bank: PromoSpriteBank | None = None):
-    """Draw chunky storybook bilingual emblem: 小猫园丁 · CAT-GARDENER."""
-    badge_w = int(round(580 * scale))
-    badge_h = int(round(138 * scale))
-    x0, y0 = cx - badge_w // 2, cy - badge_h // 2
-    draw_shadow_rounded(
-        canvas, (x0, y0, x0 + badge_w, y0 + badge_h),
-        radius=int(28 * scale), fill=CARD_BG, outline=OUTLINE, stroke_w=max(3, int(round(5 * scale))),
-        shadow_offset=(0, int(10 * scale)), shadow_alpha=72,
-    )
-    dr = ImageDraw.Draw(canvas)
-    # Generous mint bottom accent ribbon so English subtitle never overflows border
-    rib_w, rib_h = int(410 * scale), int(40 * scale)
-    rx0, ry0 = cx - rib_w // 2 + int(42 * scale), y0 + badge_h - int(22 * scale)
-    dr.rounded_rectangle([rx0, ry0, rx0 + rib_w, ry0 + rib_h], radius=int(20 * scale), fill=MINT, outline=OUTLINE, width=max(2, int(round(3.5 * scale))))
-
-    f_title = get_font(max(24, int(round(60 * scale))), "bold")
-    f_sub = get_font(max(11, int(round(18 * scale))), "bold")
-    tx = cx + int(42 * scale)
-    ty = cy - int(12 * scale)
-    draw_text_outlined(dr, (tx, ty), "小猫园丁", f_title, fill=(255, 210, 92, 255), stroke_fill=OUTLINE, stroke_w=max(2, int(round(4.5 * scale))), anchor="mm")
-    dr.text((cx + int(42 * scale), ry0 + rib_h // 2), "CAT-GARDENER · DESKTOP PET", font=f_sub, fill=(255, 253, 247, 255), anchor="mm")
-
-    if bank is not None:
-        cat_im = bank.cat("black", False, "pet1", 1, int(round(122 * scale)))
-        canvas.alpha_composite(cat_im, (x0 + int(16 * scale), y0 + (badge_h - cat_im.height) // 2 - int(4 * scale)))
-
-
-def draw_mock_app_window(
-    canvas: Image.Image,
-    box: tuple[int, int, int, int],
-    title: str,
-    theme: str = "vscode",
-):
-    x0, y0, x1, y1 = box
-    w, h = x1 - x0, y1 - y0
-    is_dark = (theme == "vscode")
-    body_col = (30, 34, 42, 248) if is_dark else (252, 250, 245, 248)
-    bar_col = (44, 49, 60, 255) if is_dark else (238, 232, 220, 255)
-    bar_h = max(36, min(48, int(h * 0.11)))
-
-    draw_shadow_rounded(canvas, box, radius=18, fill=body_col, outline=OUTLINE, stroke_w=4, shadow_offset=(0, 14), shadow_alpha=72)
-    dr = ImageDraw.Draw(canvas)
-    dr.rounded_rectangle([x0 + 2, y0 + 2, x1 - 2, y0 + bar_h], radius=16, fill=bar_col)
-    dr.rectangle([x0 + 2, y0 + bar_h // 2, x1 - 2, y0 + bar_h], fill=bar_col)
-    dr.line([(x0, y0 + bar_h), (x1, y0 + bar_h)], fill=OUTLINE, width=3)
-
-    # Traffic lights
-    for i, c in enumerate(((238, 108, 100, 255), (242, 194, 92, 255), (124, 204, 152, 255))):
-        cx = x0 + 24 + i * 22
-        cy = y0 + bar_h // 2
-        dr.ellipse([cx - 7, cy - 7, cx + 7, cy + 7], fill=c, outline=OUTLINE, width=2)
-
-    dr.text((x0 + 96, y0 + bar_h // 2), title, font=get_font(18, "bold"), fill=(224, 230, 240, 255) if is_dark else OUTLINE, anchor="lm")
-
-    # Crisp stylized inner UI content so window reads effortlessly at a glance
-    cy0 = y0 + bar_h + 18
-    if is_dark:
-        # Left file tree sidebar + colorful syntax highlight blocks
-        sb_w = int(w * 0.22)
-        dr.rectangle([x0 + 4, y0 + bar_h + 2, x0 + sb_w, y1 - 4], fill=(24, 27, 34, 255))
-        for k in range(8):
-            ry = cy0 + k * 28
-            if ry + 12 > y1 - 20:
-                break
-            dr.rounded_rectangle([x0 + 20, ry, x0 + sb_w - 22 - (k % 3) * 18, ry + 11], radius=5, fill=(76, 86, 106, 200))
-        colors = [(198, 120, 221, 210), (97, 175, 239, 210), (152, 195, 121, 210), (229, 192, 123, 210)]
-        for k in range(11):
-            ry = cy0 + k * 30
-            if ry + 14 > y1 - 24:
-                break
-            indent = 24 + ((k % 4 == 1 or k % 4 == 2) * 28)
-            lx = x0 + sb_w + indent
-            for seg in range(2 + (k % 3)):
-                sw = 48 + ((k * 37 + seg * 53) % 110)
-                if lx + sw > x1 - 30:
-                    break
-                dr.rounded_rectangle([lx, ry, lx + sw, ry + 12], radius=5, fill=colors[(k + seg) % len(colors)])
-                lx += sw + 14
-    else:
-        # Cozy pastel browser / notes cards
-        card_cols = [(232, 245, 236, 255), (255, 243, 224, 255), (235, 242, 252, 255)]
-        pad = 24
-        cw = (w - pad * 3) // 2
-        for col_i in range(2):
-            bx = x0 + pad + col_i * (cw + pad)
-            for row_i in range(2):
-                by = cy0 + row_i * 116
-                if by + 96 > y1 - 18:
-                    break
-                dr.rounded_rectangle([bx, by, bx + cw, by + 96], radius=12, fill=card_cols[(col_i + row_i) % 3], outline=(210, 200, 184, 255), width=2)
-                dr.rounded_rectangle([bx + 16, by + 20, bx + cw - 36, by + 34], radius=6, fill=(180, 170, 154, 170))
-                dr.rounded_rectangle([bx + 16, by + 48, bx + cw - 72, by + 60], radius=6, fill=(195, 186, 170, 150))
-
-
-def draw_sill_garden_strip(
-    canvas: Image.Image,
-    bank: PromoSpriteBank,
-    x0: int,
-    x1: int,
-    sill_y: int,
-    plants_spec: list[tuple[int, int, float, float, float]],  # (sp, stage, u, water, fert)
-    plant_unit_h: int = 38,
-    lawn: float = 0.90,
-    snow: bool = False,
-    xmas_tree: bool = False,
-    tree_fi: int = 0,
-    sway_t: float = 0.0,
-    cat_crush_xs: list[float] | None = None,
-    shake_idx: int = -1,
-    water_arc: tuple[float, float] | None = None,  # (sx, tx)
-    fert_arc: tuple[float, float] | None = None,
-    harvest_drops: list[tuple[float, float, tuple[int, int, int], bool]] | None = None,
-):
-    """Draw tall dynamic crushed grass strip + plants/trees + water/fertilizer/fruit particles onto canvas."""
-    w = x1 - x0
-    dr = ImageDraw.Draw(canvas)
-    dp = plant_unit_h / 20.0
-
-    # 1) Organic mossy mound strip
-    base_h = (5.0 + 5.5 * lawn) * dp
-    top_ys = []
-    for px in range(0, w + 1, 6):
-        bump = (3.5 * math.sin(px * 0.031 + 0.5) + 2.5 * math.cos(px * 0.067) + 4.5) * dp
-        top_ys.append((x0 + px, sill_y - base_h - bump))
-    mound_poly = [(x0, sill_y)] + top_ys + [(x1, sill_y)]
-    dr.polygon(mound_poly, fill=(72, 120, 70, 255) if snow else (78, 134, 64, 255))
-    cap_poly = top_ys + [(px, py + 4.5 * dp) for px, py in reversed(top_ys)]
-    dr.polygon(cap_poly, fill=(242, 246, 252, 255) if snow else (126, 182, 88, 255))
-
-    # 2) Tall dense interactive grass blades with real flattened trail under cats!
-    rng = random.Random(101)
-    nb = int(w / (3.2 * dp))
-    part_rad = 28.0 * dp
-    for i in range(nb):
-        bx = x0 + i * 3.2 * dp + rng.uniform(-1.0, 1.0) * dp
-        if bx < x0 + 8 * dp or bx > x1 - 8 * dp:
-            continue
-        bump = (3.5 * math.sin((bx - x0) * 0.031 + 0.5) + 2.5 * math.cos((bx - x0) * 0.067) + 4.5) * dp
-        by = sill_y - base_h - bump + 2.0 * dp
-        bh = (9.0 + 19.0 * lawn) * dp * rng.uniform(0.45, 1.32)
-        nat_lean = rng.uniform(-3.6, 3.6) * dp
-        breeze = 1.0 * dp * math.sin(sway_t * 2.2 + i * 0.7)
-
-        flat = 0.0
-        push = 0.0
-        if cat_crush_xs:
-            for cx in cat_crush_xs:
-                dist = bx - cx
-                ad = abs(dist)
-                if ad < part_rad:
-                    u = 1.0 - ad / part_rad
-                    if u * u > flat:
-                        flat = u * u
-                        sign = 1.0 if dist >= 0 else -1.0
-                        push = sign * (12.0 + 9.0 * lawn) * dp * u
-
-        eff_h = max(2.0, bh * max(0.30, 1.0 - 0.66 * flat))
-        eff_lean = nat_lean * (1.0 - 0.4 * flat) + breeze + push
-        col = (242, 247, 252, 230) if (snow and i % 4 == 0) else ((104, 162, 74, 235) if i % 3 == 0 else (132, 190, 92, 235))
-        mid = (bx + eff_lean * 0.35, by - eff_h * 0.55)
-        tip = (bx + eff_lean, by - eff_h)
-        dr.line([(bx, by), mid, tip], fill=col, width=max(2, int(round(1.4 * dp))))
-
-    # 3) Christmas tree at right
-    left_pad = int(26 * dp)
-    right_res = int(96 * dp) if xmas_tree else int(24 * dp)
-    band_w = max(80, w - left_pad - right_res)
-    if xmas_tree:
-        tr = bank.tree(tree_fi, plant_unit_h)
-        canvas.alpha_composite(tr, (x1 - tr.width - int(18 * dp), sill_y - tr.height))
-
-    # 4) Plants / wheat / fruit trees
-    for idx, (sp, st, u, water, fert) in enumerate(plants_spec):
-        pim = bank.plant(sp, st, plant_unit_h)
-        cx = int(round(x0 + left_pad + u * band_w))
-        ph = pim.height
-        # Subtle shake & sway rotation cleanly
-        ang = math.sin(sway_t * 2.2 + idx * 1.4) * 2.4
-        if idx == shake_idx:
-            ang += math.sin(sway_t * 34.0) * 6.5
-        if abs(ang) > 0.2:
-            rpim = pim.rotate(ang, resample=Image.Resampling.BICUBIC, expand=True)
-        else:
-            rpim = pim
-        px = cx - rpim.width // 2
-        py = sill_y - rpim.height + (rpim.height - ph) // 2
-        canvas.alpha_composite(rpim, (px, py))
-
-        # Nutrient sparkle stars above fertilized plants
-        if fert > 0:
-            for k in range(4):
-                t_off = (sway_t * 1.2 + k * 0.25 + idx * 0.13) % 1.0
-                sx = cx + math.sin(k * 2.1 + sway_t * 3.0) * 14 * dp
-                sy = sill_y - ph * (0.35 + 0.65 * t_off) - 6 * dp
-                sr = (2.8 + 1.4 * math.sin(t_off * math.pi)) * dp
-                alpha = int(240 * math.sin(t_off * math.pi))
-                dr.line([(sx - sr, sy), (sx + sr, sy)], fill=(255, 248, 175, alpha), width=max(2, int(dp)))
-                dr.line([(sx, sy - sr), (sx, sy + sr)], fill=(255, 248, 175, alpha), width=max(2, int(dp)))
-                dr.ellipse([sx - 2 * dp, sy - 2 * dp, sx + 2 * dp, sy + 2 * dp], fill=(168, 236, 118, alpha))
-
-    # 5) Water arc droplets
-    if water_arc is not None:
-        sx, tx = water_arc
-        sy0 = sill_y - 36 * dp
-        for k in range(9):
-            t_d = ((sway_t * 2.8 + k * 0.11) % 1.0)
-            dx = sx + (tx - sx) * t_d
-            dy = sy0 + (sill_y - sy0) * (t_d ** 1.55)
-            dr.ellipse([dx - 3 * dp, dy - 4.5 * dp, dx + 3 * dp, dy + 4.5 * dp], fill=(122, 196, 236, 255), outline=(236, 250, 255, 255), width=max(1, int(dp)))
-
-    # 6) Fertilizer granule arc
-    if fert_arc is not None:
-        sx, tx = fert_arc
-        sy0 = sill_y - 34 * dp
-        for k in range(10):
-            t_d = ((sway_t * 2.5 + k * 0.10) % 1.0)
-            dx = sx + (tx - sx) * t_d + math.sin(k * 2.7) * 8 * dp * t_d
-            dy = sy0 + (sill_y - sy0) * (t_d ** 1.4)
-            col = (232, 184, 78, 255) if k % 2 == 0 else (156, 104, 46, 255)
-            dr.ellipse([dx - 2.6 * dp, dy - 2.6 * dp, dx + 2.6 * dp, dy + 2.6 * dp], fill=col)
-
-    # 7) Harvested bouncing apples/oranges/cherries/wheat
-    if harvest_drops:
-        for hx, hy, hcol, is_grain in harvest_drops:
-            rx = (3.4 if is_grain else 4.2) * dp
-            ry = (2.4 if is_grain else 4.2) * dp
-            dr.ellipse([hx - rx, hy - ry, hx + rx, hy + ry], fill=hcol + (255,), outline=OUTLINE, width=max(2, int(round(1.3 * dp))))
-            dr.ellipse([hx - rx * 0.45, hy - ry * 0.55, hx - rx * 0.1, hy - ry * 0.2], fill=(255, 250, 240, 220))
-
-
-def draw_pond_strip(
-    canvas: Image.Image,
-    bank: PromoSpriteBank,
-    x0: int,
-    x1: int,
-    sill_y: int,
-    unit_h: int = 40,
-    sway_t: float = 0.0,
-    snow: bool = False,
-    splash_xs: list[float] | None = None,
-    xmas_tree: bool = False,
-    tree_fi: int = 0,
-):
-    """Draw lotus pond water strip with swimming colorful fish, lily pads, ripples & splash droplets."""
-    w = x1 - x0
-    dp = unit_h / 20.0
-    dr = ImageDraw.Draw(canvas)
-    pond_h = int(28 * dp)
-    y_top = sill_y - pond_h
-
-    # Clear sunlit pond water crest & dynamic surface wake wave (no green rim above water!)
-    pts = []
-    for px in range(0, w + 1, 6):
-        wy = y_top + math.sin(px * 0.045 + sway_t * 2.2) * 1.2 * dp + math.cos(px * 0.09 - sway_t * 1.5) * 0.6 * dp
-        if splash_xs:
-            for sx in splash_xs:
-                dx_w = (x0 + px) - sx
-                if abs(dx_w) < 90 * dp:
-                    env = math.exp(-(dx_w * dx_w) / (2.0 * (28.0 * dp) ** 2))
-                    wy += 2.2 * dp * env * math.cos(dx_w / (5.5 * dp) - sway_t * 9.0)
-        pts.append((x0 + px, wy))
-    water_poly = [(x0, sill_y)] + pts + [(x1, sill_y)]
-    dr.polygon(water_poly, fill=(104, 194, 226, 222) if snow else (88, 198, 214, 222))
-    dr.line(pts, fill=(224, 250, 255, 245), width=max(2, int(round(2.0 * dp))))
-
-    left_pad = int(26 * dp)
-    band_w = max(80, w - left_pad - int(32 * dp))
-
-    # Lily pads & layered pink lotus bloom
-    for u_p, bloom in ((0.14, False), (0.48, True), (0.83, False)):
-        lx = x0 + left_pad + u_p * band_w + math.sin(sway_t * 1.3 + u_p * 5.0) * 2.5 * dp
-        ly = y_top + pond_h * 0.28
-        rx, ry = 13 * dp, 5.0 * dp
-        dr.pieslice([lx - rx, ly - ry, lx + rx, ly + ry], 18, 342, fill=(92, 178, 86, 248), outline=(56, 108, 52, 240), width=max(2, int(round(1.4 * dp))))
-        if bloom:
-            bx, by = lx, ly - 3.0 * dp
-            for dx_p, col_p in ((-4.2 * dp, (244, 146, 186, 252)), (4.2 * dp, (244, 146, 186, 252)), (0.0, (254, 190, 214, 255))):
-                dr.ellipse([bx + dx_p - 4.4 * dp, by - 5.2 * dp, bx + dx_p + 4.4 * dp, by + 2.8 * dp], fill=col_p, outline=(146, 76, 108, 225), width=max(1, int(round(1.2 * dp))))
-            dr.ellipse([bx - 1.9 * dp, by - 2.6 * dp, bx + 1.9 * dp, by + 0.8 * dp], fill=(252, 218, 92, 255))
-
-    # Undulating S-curve spine-wave colorful fish swimming gracefully!
-    fish_specs = [
-        (0.18, 0.56, 1, 0.055, (246, 114, 52), (252, 198, 78), 0),
-        (0.37, 0.72, -1, 0.075, (74, 174, 232), (176, 234, 255), 1),
-        (0.55, 0.50, 1, 0.062, (248, 208, 68), (255, 244, 176), 2),
-        (0.74, 0.74, -1, 0.070, (248, 244, 238), (234, 66, 58), 3),
-        (0.89, 0.48, 1, 0.050, (246, 114, 52), (252, 198, 78), 0),
-    ]
-    prof_s = (0.60, 0.42, 0.16, -0.12, -0.40, -0.62, -0.76)
-    prof_w = (0.22, 0.78, 1.00, 0.88, 0.56, 0.26, 0.22)
-    ink = (36, 58, 88, 232)
-    fin_ink = (48, 76, 108, 195)
-    # Smooth continuous heading across turn boundaries (never snaps at edges!)
-    for i, (u0, dep, d0, spd, bcol, fcol, kind_f) in enumerate(fish_specs):
-        ang_u = sway_t * spd * d0 + u0 * math.pi
-        u = 0.5 + 0.44 * math.sin(ang_u)
-        proj = math.cos(ang_u)  # continuous -1..+1 sinusoidal horizontal velocity -> zero teleport!
-        abs_p = abs(proj)
-        fx = x0 + left_pad + u * band_w
-        fy = y_top + 4 * dp + dep * (pond_h - 8 * dp) + math.sin(sway_t * 1.8 + i * 1.7) * 1.4 * dp
-        bl = 13.5 * dp * proj
-        bh = 3.5 * dp
-        amp = 2.0 * dp
-        t_ph = sway_t * (5.2 + 3.2 * abs_p) + i * 1.4
-
-        sp_pts = []
-        for idx_s in range(7):
-            k = idx_s / 6.0
-            sx_k = fx + prof_s[idx_s] * bl
-            sy_k = fy + amp * (k ** 1.45) * math.sin(t_ph - 3.3 * k)
-            sp_pts.append((sx_k, sy_k, prof_w[idx_s] * bh))
-
-        up_pts = [(p[0], p[1] - p[2]) for p in sp_pts]
-        lo_pts = [(p[0], p[1] + p[2]) for p in reversed(sp_pts)]
-        tx0, ty0, tr0 = sp_pts[-1]
-        tw1 = amp * 1.10 * math.sin(t_ph - 4.0)
-        tw2 = amp * 1.32 * math.sin(t_ph - 4.5)
-        tlen = 5.8 * dp * proj
-        th = 4.4 * dp * (0.65 + 0.35 * abs_p)
-        tail_poly = [
-            (tx0, ty0 - tr0 * 0.9),
-            (tx0 - tlen * 0.55, fy + tw1 - th * 0.65),
-            (tx0 - tlen, fy + tw2 - th),
-            (tx0 - tlen * 0.65, fy + tw1),
-            (tx0 - tlen, fy + tw2 + th),
-            (tx0 - tlen * 0.55, fy + tw1 + th * 0.65),
-            (tx0, ty0 + tr0 * 0.9),
-        ]
-        pec_poly = [
-            (sp_pts[2][0], sp_pts[2][1] + sp_pts[2][2] * 0.45),
-            (sp_pts[2][0] - 4.0 * dp * proj, sp_pts[2][1] + sp_pts[2][2] + 2.4 * dp),
-            (sp_pts[2][0] - 1.6 * dp * proj, sp_pts[2][1] + sp_pts[2][2] * 0.75),
-        ]
-        dr.polygon(tail_poly, fill=fcol + (242,), outline=fin_ink, width=max(1, int(round(1.1 * dp))))
-        dr.polygon(pec_poly, fill=fcol + (225,), outline=fin_ink, width=max(1, int(round(dp))))
-        dr.polygon(up_pts + lo_pts, fill=bcol + (248,), outline=ink, width=max(2, int(round(1.2 * dp))))
-        if kind_f == 3:
-            mx, my, _ = sp_pts[2]
-            rx_m = max(1.8 * dp, 3.6 * dp * abs_p)
-            dr.ellipse([mx - rx_m, my - 2.2 * dp, mx + rx_m, my + 1.4 * dp], fill=fcol + (242,))
-        if abs_p >= 0.22:
-            ex = sp_pts[1][0] + 1.1 * dp * proj
-            ey = sp_pts[1][1] - sp_pts[1][2] * 0.25
-            dr.ellipse([ex - 1.1 * dp, ey - 1.1 * dp, ex + 1.1 * dp, ey + 1.1 * dp], fill=(22, 24, 30, 255))
-
-    # Splashing concentric water ripples & droplet bursts
-    if splash_xs:
-        for idx_s, sx in enumerate(splash_xs):
-            for ring in range(2):
-                prog = (sway_t * 1.8 + ring * 0.5 + idx_s * 0.25) % 1.0
-                rrx = (6 + 22 * prog) * dp
-                rry = rrx * 0.34
-                al = int(220 * (1.0 - prog))
-                dr.ellipse([sx - rrx, y_top + 5 * dp - rry, sx + rrx, y_top + 5 * dp + rry], outline=(240, 252, 255, al), width=max(2, int(round(1.5 * dp))))
-            for k in range(6):
-                dp_t = (sway_t * 2.6 + k * 0.16 + idx_s * 0.1) % 1.0
-                dx = sx + (k - 2.5) * 9 * dp * dp_t
-                dy = y_top + 2 * dp - (28 * dp * math.sin(math.pi * dp_t))
-                dr.ellipse([dx - 2.3 * dp, dy - 2.3 * dp, dx + 2.3 * dp, dy + 2.3 * dp], fill=(220, 248, 255, int(245 * (1.0 - dp_t))))
-
-    if xmas_tree:
-        tr = bank.tree(tree_fi, unit_h)
-        canvas.alpha_composite(tr, (x1 - tr.width - int(14 * dp), sill_y - tr.height))
-
-
-def draw_snow_overlay(canvas: Image.Image, w: int, h: int, t: float, seed: int = 12, count: int = 42):
-    dr = ImageDraw.Draw(canvas)
-    rng = random.Random(seed)
-    for _ in range(count):
-        x0 = rng.uniform(0, w)
-        y0 = rng.uniform(0, h)
-        vy = rng.uniform(45, 95)
-        amp = rng.uniform(14, 34)
-        ph = rng.uniform(0, 6.28)
-        r = rng.choice((3, 4, 4, 5, 6))
-        sx = (x0 + math.sin(t * 1.4 + ph) * amp) % w
-        sy = (y0 + t * vy) % h
-        dr.ellipse([sx - r - 1, sy - r - 1, sx + r + 1, sy + r + 1], fill=(220, 232, 248, 120))
-        dr.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 255, 255, 235))
-
-
-def draw_android_phone_mockup(canvas: Image.Image, bank: PromoSpriteBank, cx: int, cy: int, phone_h: int = 700, t: float = 0.0, four_edge: bool = False, pond_mode: bool = False):
-    """Draw a sleek Android phone frame supporting standard bottom or ALL-4-EDGE garden/pond surround!"""
-    pw = int(round(phone_h * 0.48))
-    x0, y0 = cx - pw // 2, cy - phone_h // 2
-    x1, y1 = x0 + pw, y0 + phone_h
-    draw_shadow_rounded(canvas, (x0, y0, x1, y1), radius=36, fill=(42, 34, 30, 255), outline=OUTLINE, stroke_w=5, shadow_offset=(10, 16), shadow_alpha=90)
-
-    # Inner phone screen
-    pad = 12
-    sx0, sy0, sx1, sy1 = x0 + pad, y0 + pad, x1 - pad, y1 - pad
-    dr = ImageDraw.Draw(canvas)
-    dr.rounded_rectangle([sx0, sy0, sx1, sy1], radius=26, fill=(246, 244, 238, 255))
-    dr.rounded_rectangle([cx - 28, sy0 + 8, cx + 28, sy0 + 16], radius=4, fill=(42, 34, 30, 255))
-
-    # Underlying mobile chat app UI cleanly inset if 4-edge strips surround screen
-    inset_side = 28 if four_edge else 10
-    inset_top = 66 if four_edge else 26
-    dr.rounded_rectangle([sx0 + inset_side, sy0 + inset_top, sx1 - inset_side, sy0 + inset_top + 46], radius=12, fill=(255, 253, 247, 255), outline=(222, 212, 196, 255), width=2)
-    hdr_txt = "<  小猫园丁 · 四边全开巡逻中" if four_edge else "<  小猫园丁 · 悬浮窗开启"
-    dr.text((sx0 + inset_side + 12, sy0 + inset_top + 23), hdr_txt, font=get_font(15 if four_edge else 17, "bold"), fill=OUTLINE, anchor="lm")
-    msgs = [
-        (False, "手机四边都能种菜或者改小池塘!"),
-        (True, "左边抓完鱼还会爬上顶边戏水~"),
-        (False, "中间刷聊天/视频完全不受遮挡"),
-    ]
-    for k, (is_me, txt) in enumerate(msgs):
-        by = sy0 + inset_top + 64 + k * 62
-        bw = pw - inset_side * 2 - 44
-        bx0 = (sx1 - inset_side - bw - 8) if is_me else (sx0 + inset_side + 8)
-        bg = (212, 242, 222, 255) if is_me else (255, 255, 255, 255)
-        dr.rounded_rectangle([bx0, by, bx0 + bw, by + 44], radius=14, fill=bg, outline=(215, 206, 190, 255), width=2)
-        dr.text((bx0 + 12, by + 22), txt, font=get_font(12 if four_edge else 14, "bold"), fill=OUTLINE, anchor="lm")
-
-    # Optional TOP, LEFT, RIGHT mini strips for 4-edge feature!
-    if four_edge:
-        # Top strip
-        draw_sill_garden_strip(canvas, bank, sx0 + 14, sx1 - 14, sy0 + 56, [(0, 2, 0.25, 1.0, 0.0), (5, 2, 0.72, 1.0, 0.0)], plant_unit_h=15, lawn=0.85, sway_t=t)
-        top_cat = bank.cat("orange", False, "loaf", int(t * 4) % 6, 48, flip=True)
-        canvas.alpha_composite(top_cat, (cx - 72, sy0 + 56 - top_cat.height))
-
-        # Left & right vertical strips rotated neatly onto inside phone edges!
-        v_span = sy1 - sy0 - 150
-        strip_img = Image.new("RGBA", (v_span, 56), (0, 0, 0, 0))
-        if pond_mode:
-            draw_pond_strip(strip_img, bank, 0, v_span, 54, unit_h=16, sway_t=t, splash_xs=[v_span * 0.45])
-        else:
-            draw_sill_garden_strip(strip_img, bank, 0, v_span, 54, [(6, 2, 0.28, 1.0, 1.0), (8, 2, 0.70, 1.0, 0.0)], plant_unit_h=15, sway_t=t)
-        l_rot = strip_img.rotate(-90, expand=True)
-        canvas.alpha_composite(l_rot, (sx0 + 2, sy0 + 86))
-
-        r_img = Image.new("RGBA", (v_span, 56), (0, 0, 0, 0))
-        draw_pond_strip(r_img, bank, 0, v_span, 54, unit_h=16, sway_t=t + 0.6, splash_xs=[v_span * 0.55])
-        r_cat = bank.cat("black", False, "fish", int(t * 5) % 6, 48, flip=True)
-        r_img.alpha_composite(r_cat, (v_span // 2 - r_cat.width // 2, 54 - r_cat.height))
-        r_rot = r_img.rotate(90, expand=True)
-        canvas.alpha_composite(r_rot, (sx1 - r_rot.width - 2, sy0 + 86))
-
-    # Bottom navigation bar + hero bottom strip
-    sill_y = sy1 - 44
-    dr.rounded_rectangle([cx - 46, sy1 - 18, cx + 46, sy1 - 12], radius=3, fill=(140, 132, 122, 200))
-    cat_px = sx0 + int(pw * 0.36) + math.sin(t * 1.4) * 16
-    if pond_mode:
-        draw_pond_strip(canvas, bank, sx0 + 6, sx1 - 6, sill_y, unit_h=24, sway_t=t, splash_xs=[cat_px + 20])
-        cat_im = bank.cat("calico", False, "fish", int(t * 5) % 6, 86, flip=False)
-    else:
-        draw_sill_garden_strip(
-            canvas, bank, sx0 + 6, sx1 - 6, sill_y,
-            plants_spec=[(0, 2, 0.12, 1.0, 0.0), (9, 2, 0.72, 1.0, 1.0), (8, 2, 0.90, 1.0, 0.0)],
-            plant_unit_h=24, lawn=0.9, snow=False, xmas_tree=False, sway_t=t,
-            cat_crush_xs=[cat_px], fert_arc=(cat_px + 28, sx0 + pw * 0.68),
-        )
-        cat_im = bank.cat("calico", False, "fertilize", int(t * 5) % 6, 86, flip=False)
-    canvas.alpha_composite(cat_im, (int(cat_px - cat_im.width // 2), sill_y - cat_im.height))
-
-
-def draw_pill_tag(dr: ImageDraw.ImageDraw, cx: int, cy: int, text: str, fill=MINT, text_fill=(255, 253, 247, 255), size: int = 24):
+def draw_pill_tag(dr: ImageDraw.ImageDraw, cx: int, cy: int, text: str, fill=MINT, text_fill=CREAM, size: int = 22):
     f = get_font(size, "bold")
     bbox = dr.textbbox((0, 0), text, font=f)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    pw, ph = tw + 36, th + 18
+    pw, ph = tw + 34, th + 16
     dr.rounded_rectangle([cx - pw // 2, cy - ph // 2, cx + pw // 2, cy + ph // 2], radius=ph // 2, fill=fill, outline=OUTLINE, width=3)
     dr.text((cx, cy), text, font=f, fill=text_fill, anchor="mm")
 
 
+def draw_game_logo(canvas: Image.Image, renderer: RealPromoRenderer, cx: int, cy: int, scale: float = 1.0):
+    badge_w = int(round(580 * scale))
+    badge_h = int(round(134 * scale))
+    x0, y0 = cx - badge_w // 2, cy - badge_h // 2
+    draw_shadow_rounded(
+        canvas, (x0, y0, x0 + badge_w, y0 + badge_h),
+        radius=int(26 * scale), fill=CARD_BG, outline=OUTLINE, stroke_w=max(3, int(round(4.5 * scale))),
+        shadow_offset=(0, int(10 * scale)), shadow_alpha=72,
+    )
+    dr = ImageDraw.Draw(canvas)
+    rib_w, rib_h = int(410 * scale), int(38 * scale)
+    rx0, ry0 = cx - rib_w // 2 + int(40 * scale), y0 + badge_h - int(20 * scale)
+    dr.rounded_rectangle([rx0, ry0, rx0 + rib_w, ry0 + rib_h], radius=int(19 * scale), fill=MINT, outline=OUTLINE, width=max(2, int(round(3.2 * scale))))
+
+    f_title = get_font(max(24, int(round(58 * scale))), "bold")
+    f_sub = get_font(max(11, int(round(17 * scale))), "bold")
+    draw_text_outlined(dr, (cx + int(42 * scale), cy - int(12 * scale)), "小猫园丁", f_title, fill=(255, 210, 92, 255), stroke_fill=OUTLINE, stroke_w=max(2, int(round(4.2 * scale))), anchor="mm")
+    dr.text((cx + int(42 * scale), ry0 + rib_h // 2), "CAT-GARDENER · WINDOWS & ANDROID", font=f_sub, fill=CREAM, anchor="mm")
+
+    cat_im = renderer.cat_pil("black", False, "pet1", 1, dpi=max(96, int(round(136 * scale))))
+    canvas.alpha_composite(cat_im, (x0 + int(18 * scale), y0 + (badge_h - cat_im.height) // 2 - int(3 * scale)))
+
+
+def draw_real_android_phone(
+    canvas: Image.Image,
+    renderer: RealPromoRenderer,
+    cx: int,
+    cy: int,
+    phone_h: int = 720,
+    t: float = 0.4,
+    pond_mode: bool = True,
+    four_edge: bool = True,
+):
+    """Draw Android phone running actual MainActivity cream-paper UI + GardenSandboxView + 4-edge overlay."""
+    pw = int(round(phone_h * 0.47))
+    x0, y0 = cx - pw // 2, cy - phone_h // 2
+    x1, y1 = x0 + pw, y0 + phone_h
+    draw_shadow_rounded(canvas, (x0, y0, x1, y1), radius=34, fill=(38, 32, 28, 255), outline=OUTLINE, stroke_w=5, shadow_offset=(10, 16), shadow_alpha=90)
+
+    pad = 12
+    sx0, sy0, sx1, sy1 = x0 + pad, y0 + pad, x1 - pad, y1 - pad
+    sw = sx1 - sx0
+    dr = ImageDraw.Draw(canvas)
+    # Actual MainActivity background #FFF9EE
+    dr.rounded_rectangle([sx0, sy0, sx1, sy1], radius=24, fill=(255, 249, 238, 255))
+    dr.rounded_rectangle([cx - 28, sy0 + 8, cx + 28, sy0 + 15], radius=4, fill=(38, 32, 28, 255))
+
+    # Inner MainActivity cream cards (#FFFDF7, 2px #4A2E1E) inset cleanly inside 4-edge strips
+    in_l = sx0 + (44 if four_edge else 12)
+    in_r = sx1 - (44 if four_edge else 12)
+    in_t = sy0 + (46 if four_edge else 24)
+    in_w = in_r - in_l
+
+    # Card 1: Hero & Mode switch
+    dr.rounded_rectangle([in_l, in_t, in_r, in_t + 114], radius=14, fill=CARD_BG, outline=OUTLINE, width=2)
+    dr.text((in_l + 12, in_t + 18), "小猫园丁 · 花田与池塘", font=get_font(12, "bold"), fill=OUTLINE, anchor="lm")
+    dr.rounded_rectangle([in_l + 10, in_t + 36, in_r - 10, in_t + 62], radius=12, fill=(232, 106, 96, 255), outline=OUTLINE, width=2)
+    dr.text(((in_l + in_r) // 2, in_t + 49), "悬浮运行中（点击停止）", font=get_font(11, "bold"), fill=CREAM, anchor="mm")
+    bw2 = (in_w - 28) // 2
+    dr.rounded_rectangle([in_l + 10, in_t + 72, in_l + 10 + bw2, in_t + 100], radius=13, fill=MINT if not pond_mode else (244, 239, 228, 255), outline=OUTLINE, width=2)
+    dr.rounded_rectangle([in_r - 10 - bw2, in_t + 72, in_r - 10, in_t + 100], radius=13, fill=MINT if pond_mode else (244, 239, 228, 255), outline=OUTLINE, width=2)
+    dr.text((in_l + 10 + bw2 // 2, in_t + 86), "窗台花田种菜", font=get_font(10, "bold"), fill=CREAM if not pond_mode else OUTLINE, anchor="mm")
+    dr.text((in_r - 10 - bw2 // 2, in_t + 86), "鱼儿小池塘", font=get_font(10, "bold"), fill=CREAM if pond_mode else OUTLINE, anchor="mm")
+
+    # Card 2: 4-Edge Screen Toggle + Time/Weather chips
+    c2_y = in_t + 124
+    dr.rounded_rectangle([in_l, c2_y, in_r, c2_y + 118], radius=14, fill=CARD_BG, outline=OUTLINE, width=2)
+    dr.text((in_l + 12, c2_y + 16), "屏幕四边分布（小猫巡逻四边）", font=get_font(10, "bold"), fill=OUTLINE, anchor="lm")
+    ew = (in_w - 32) // 4
+    for ei, elbl in enumerate(("底部", "顶部", "左侧", "右侧")):
+        ex = in_l + 10 + ei * (ew + 4)
+        dr.rounded_rectangle([ex, c2_y + 32, ex + ew, c2_y + 56], radius=11, fill=MINT, outline=OUTLINE, width=2)
+        dr.text((ex + ew // 2, c2_y + 44), elbl, font=get_font(10, "bold"), fill=CREAM, anchor="mm")
+    dr.text((in_l + 12, c2_y + 72), "时段与天气：清晨/中午/黄昏/晚 · 晴雨雪", font=get_font(9, "bold"), fill=(107, 83, 68, 255), anchor="lm")
+    tw4 = (in_w - 32) // 4
+    for wi, (wlbl, wsel) in enumerate((("自动", True), ("晴天", False), ("雨天", False), ("下雪", False))):
+        wx = in_l + 10 + wi * (tw4 + 4)
+        dr.rounded_rectangle([wx, c2_y + 84, wx + tw4, c2_y + 106], radius=10, fill=MINT if wsel else (244, 239, 228, 255), outline=OUTLINE, width=2)
+        dr.text((wx + tw4 // 2, c2_y + 95), wlbl, font=get_font(10, "bold"), fill=CREAM if wsel else OUTLINE, anchor="mm")
+
+    # Card 3: GardenSandboxView preview window (#F3EFE4)
+    sb_y0 = c2_y + 128
+    sb_y1 = sy1 - 58
+    dr.rounded_rectangle([in_l, sb_y0, in_r, sb_y1], radius=14, fill=(243, 239, 228, 255), outline=OUTLINE, width=2)
+    sb_sill = sb_y1 - 125
+    dr.rounded_rectangle([in_l + 10, sb_sill, in_r - 10, sb_y1 - 10], radius=10, fill=(255, 253, 247, 255), outline=OUTLINE, width=2)
+    dr.rectangle([in_l + 12, sb_sill + 2, in_r - 12, sb_sill + 24], fill=(238, 229, 212, 255))
+    dr.text((in_l + 18, sb_sill + 13), "小池塘试玩台 · 摸猫/拖拽爬回", font=get_font(9, "bold"), fill=OUTLINE, anchor="lm")
+
+    # Real GardenManager strips along Android sandbox + 4 screen edges (single active patrolling cat!)
+    sb_w = (in_r - 10) - (in_l + 10)
+    gm_sb, g_sb = renderer.create_manager(sb_w, xmas_tree=False, dpi=70)
+    renderer.populate_garden(gm_sb, g_sb, [(0, 2, 0.16, 1.0, 0.0), (9, 2, 0.78, 1.0, 1.0)])
+    renderer.compose_strip_with_cat(
+        canvas, gm_sb, g_sb, in_l + 10, sb_sill,
+        [{"breed": "calico", "act": "fish", "fi": 3, "x": float(in_l + 10 + sb_w * 0.44), "job": 10}],
+        pond_mode=pond_mode, dpi=70,
+    )
+
+    if four_edge:
+        # Bottom real strip
+        gm_b, g_b = renderer.create_manager(sw - 12, xmas_tree=False, dpi=70)
+        renderer.populate_garden(gm_b, g_b, [(0, 2, 0.14, 1.0, 0.0), (5, 2, 0.50, 1.0, 0.0), (9, 2, 0.85, 1.0, 1.0)])
+        renderer.compose_strip_with_cat(canvas, gm_b, g_b, sx0 + 6, sy1 - 24, [], pond_mode=True, dpi=70)
+        # Top real strip
+        gm_t, g_t = renderer.create_manager(sw - 24, xmas_tree=False, dpi=58)
+        renderer.populate_garden(gm_t, g_t, [(0, 2, 0.25, 1.0, 0.0), (8, 2, 0.75, 1.0, 0.0)])
+        gm_t.g_strip_w = sw - 24
+        t_arr = gm_t.render_strip(g_t, sw - 24, gm_t.garden_h, 58, 0.75, False, False, 0.02, 0, -1, 0, 0.0, 0, 0, pond_mode=False, as_array=True)
+        canvas.alpha_composite(premul_bgra_to_pil(t_arr), (sx0 + 12, sy0 + 42 - gm_t.garden_h))
+
+        # Left & Right rotated strips matching GardenCanvasRenderer.applyEdgeTransform!
+        v_span = (sy1 - 44) - (sy0 + 70)
+        gm_lr, g_lr = renderer.create_manager(v_span, xmas_tree=False, dpi=56)
+        renderer.populate_garden(gm_lr, g_lr, [(0, 2, 0.20, 1.0, 0.0), (6, 2, 0.52, 1.0, 0.0), (9, 2, 0.82, 1.0, 1.0)])
+        lr_arr = gm_lr.render_strip(g_lr, v_span, gm_lr.garden_h, 56, 0.75, False, False, 0.02, 0, -1, 0, 0.0, 0, 0, pond_mode=True, as_array=True)
+        lr_im = premul_bgra_to_pil(lr_arr)
+        l_rot = lr_im.rotate(-90, expand=True)
+        canvas.alpha_composite(l_rot, (sx0 + 2, sy0 + 70))
+
+        # Right side gets the active patrolling overlay cat (so only 1 overlay cat runs on phone edges!)
+        r_canv = Image.new("RGBA", (v_span, gm_lr.garden_h + 52), (0, 0, 0, 0))
+        gm_rr, g_rr = renderer.create_manager(v_span, xmas_tree=False, dpi=54)
+        renderer.populate_garden(gm_rr, g_rr, [(0, 2, 0.24, 1.0, 0.0), (8, 2, 0.78, 1.0, 0.0)])
+        renderer.compose_strip_with_cat(
+            r_canv, gm_rr, g_rr, 0, r_canv.height - 4,
+            [{"breed": "black", "act": "crawl", "fi": int(t * 6) % 4, "x": v_span * 0.42, "flip": True}],
+            pond_mode=False, dpi=54,
+        )
+        r_rot = r_canv.rotate(90, expand=True)
+        canvas.alpha_composite(r_rot, (sx1 - r_rot.width - 2, sy0 + 70))
+
+    dr.rounded_rectangle([cx - 46, sy1 - 14, cx + 46, sy1 - 9], radius=3, fill=(140, 132, 122, 200))
+
+
 def generate_steam_store_pack(out_dir: str) -> list[str]:
     os.makedirs(out_dir, exist_ok=True)
-    bank = PromoSpriteBank()
     bgs = load_bg_plates()
+    r144 = RealPromoRenderer(dpi=144)
+    r168 = RealPromoRenderer(dpi=168)
     saved = []
 
-    # 1) STEAM MAIN CAPSULE (1232 x 706)
+    # 1) STEAM MAIN CAPSULE (1232 x 706) — 1 real cat + real strip + Windows window
     mc = fit_cover(bgs["sun"], 1232, 706)
-    draw_mock_app_window(mc, (120, 280, 1112, 618), "Code · 小猫园丁桌面花园.py", theme="vscode")
-    draw_sill_garden_strip(
-        mc, bank, 120, 1112, 280,
-        plants_spec=[(0, 2, 0.08, 1.0, 0.0), (5, 2, 0.22, 1.0, 0.0), (8, 2, 0.42, 1.0, 1.0), (9, 2, 0.72, 1.0, 1.0), (11, 2, 0.89, 1.0, 0.0)],
-        plant_unit_h=34, lawn=0.95, sway_t=0.4, cat_crush_xs=[335, 595, 865],
-        fert_arc=(645, 770),
+    draw_windows_app_frame(mc, (120, 325, 1112, 635), "Visual Studio Code · window-gardener/main.py", theme="vscode")
+    gm_mc, g_mc = r144.create_manager(992, xmas_tree=False)
+    r144.populate_garden(gm_mc, g_mc, [(0, 2, 0.12, 1.0, 0.0), (5, 2, 0.30, 1.0, 0.0), (8, 2, 0.56, 1.0, 1.0), (9, 2, 0.86, 1.0, 1.0)])
+    for _ in range(18):
+        gm_mc.update_bits(0.03, gm_mc.garden_h, 2, 2, 2, 2, 505.0, 35, 18, g_mc)
+    r144.compose_strip_with_cat(
+        mc, gm_mc, g_mc, 120, 325,
+        [{"breed": "black", "act": "water", "fi": 2, "x": 505.0, "job": 2, "job_plant": 2, "moving": False}],
+        pour_front=True,
     )
-    c_blk = bank.cat("black", False, "water", 2, 116)
-    c_ora = bank.cat("orange", False, "fertilize", 2, 116)
-    c_cal = bank.cat("calico", False, "knead", 2, 114, flip=True)
-    mc.alpha_composite(c_blk, (255, 280 - c_blk.height))
-    mc.alpha_composite(c_ora, (515, 280 - c_ora.height))
-    mc.alpha_composite(c_cal, (805, 280 - c_cal.height))
-    draw_game_logo(mc, 616, 102, scale=1.00, bank=bank)
+    draw_game_logo(mc, r144, 616, 86, scale=0.90)
     dr = ImageDraw.Draw(mc)
-    draw_pill_tag(dr, 250, 662, "7 种猫咪 × 29 组习性动作", fill=CARD_BG, text_fill=OUTLINE, size=20)
-    draw_pill_tag(dr, 616, 662, "浇水 · 施肥 3x 加速 · 摇果树", fill=MINT, text_fill=CREAM, size=20)
-    draw_pill_tag(dr, 982, 662, "Windows + Android 双端陪伴", fill=GOLD, text_fill=OUTLINE, size=20)
+    draw_pill_tag(dr, 240, 674, "7 种猫咪 × 31 组动作", fill=CARD_BG, text_fill=OUTLINE, size=19)
+    draw_pill_tag(dr, 616, 674, "花田种菜 · 荷叶池塘 · 昼夜天气", fill=MINT, text_fill=CREAM, size=19)
+    draw_pill_tag(dr, 992, 674, "Windows + Android 双端", fill=GOLD, text_fill=OUTLINE, size=19)
     p_mc = os.path.join(out_dir, "steam_main_capsule_1232x706.png")
     mc.save(p_mc); saved.append(p_mc)
 
     # 2) STEAM HEADER CAPSULE (920 x 430)
     hc = fit_cover(bgs["sun"], 920, 430)
-    draw_mock_app_window(hc, (48, 224, 872, 412), "Cat-gardener · 桌面窗台花园", theme="light")
-    draw_sill_garden_strip(
-        hc, bank, 48, 872, 224,
-        plants_spec=[(5, 2, 0.14, 1.0, 0.0), (8, 2, 0.36, 1.0, 1.0), (9, 2, 0.62, 1.0, 1.0), (10, 2, 0.85, 1.0, 0.0)],
-        plant_unit_h=28, lawn=0.95, sway_t=0.5, cat_crush_xs=[230, 710],
-    )
-    hc_b = bank.cat("black", False, "pet1", 1, 96)
-    hc_s = bank.cat("siamese", False, "loaf", 2, 96, flip=True)
-    hc.alpha_composite(hc_b, (180, 224 - hc_b.height))
-    hc.alpha_composite(hc_s, (660, 224 - hc_s.height))
-    draw_game_logo(hc, 460, 82, scale=0.84, bank=bank)
+    draw_windows_app_frame(hc, (48, 258, 872, 414), "Chrome · 桌面窗台笔记", theme="light", content="notes")
+    gm_hc, g_hc = r144.create_manager(824, xmas_tree=False)
+    r144.populate_garden(gm_hc, g_hc, [(5, 2, 0.14, 1.0, 0.0), (8, 2, 0.44, 1.0, 1.0), (1, 2, 0.80, 1.0, 0.0)])
+    r144.compose_strip_with_cat(hc, gm_hc, g_hc, 48, 258, [{"breed": "siamese", "act": "loaf", "fi": 2, "x": 330.0, "flip": True}])
+    draw_game_logo(hc, r144, 460, 72, scale=0.68)
     p_hc = os.path.join(out_dir, "steam_header_capsule_920x430.png")
     hc.save(p_hc); saved.append(p_hc)
 
     # 3) STEAM LIBRARY HERO (1920 x 620) & SMALL CAPSULE (462 x 174)
     lh = fit_cover(bgs["sun"], 1920, 620)
-    draw_mock_app_window(lh, (160, 390, 1760, 600), "Cat-gardener · 治愈桌面猫咪", theme="vscode")
-    draw_sill_garden_strip(
-        lh, bank, 160, 1760, 390,
-        plants_spec=[(0, 2, 0.08, 1.0, 0.0), (8, 2, 0.24, 1.0, 1.0), (9, 2, 0.44, 1.0, 1.0), (10, 2, 0.68, 1.0, 1.0), (11, 2, 0.88, 1.0, 0.0)],
-        plant_unit_h=38, lawn=0.95, xmas_tree=True, sway_t=0.7, cat_crush_xs=[460, 950, 1340],
-    )
-    for bx, br, act, fi, fl in [(460, "black", "idle", 0, False), (950, "calico", "fertilize", 2, False), (1340, "orange", "play", 2, True)]:
-        cim = bank.cat(br, False, act, fi, 132, flip=fl)
-        lh.alpha_composite(cim, (bx - cim.width // 2, 390 - cim.height))
-    draw_game_logo(lh, 960, 135, scale=1.22, bank=bank)
+    draw_windows_app_frame(lh, (160, 420, 1760, 602), "Visual Studio Code · 小猫园丁桌面陪伴", theme="vscode")
+    gm_lh, g_lh = r168.create_manager(1600, xmas_tree=True)
+    r168.populate_garden(gm_lh, g_lh, [(0, 2, 0.10, 1.0, 0.0), (8, 2, 0.30, 1.0, 1.0), (9, 2, 0.66, 1.0, 1.0), (11, 2, 0.85, 1.0, 0.0)])
+    r168.compose_strip_with_cat(lh, gm_lh, g_lh, 160, 420, [{"breed": "calico", "act": "fertilize", "fi": 2, "x": 760.0, "job": 8, "job_plant": 2}], xmas_tree=True, pour_front=True)
+    draw_game_logo(lh, r168, 960, 96, scale=0.98)
     p_lh = os.path.join(out_dir, "steam_library_hero_1920x620.png")
     lh.save(p_lh); saved.append(p_lh)
 
     sc = fit_cover(bgs["sun"], 462, 174)
-    draw_game_logo(sc, 231, 87, scale=0.72, bank=bank)
+    draw_game_logo(sc, r144, 231, 87, scale=0.72)
     p_sc = os.path.join(out_dir, "steam_small_capsule_462x174.png")
     sc.save(p_sc); saved.append(p_sc)
 
-    # 4) STORE SCREENSHOTS (6 x 1920 x 1080)
-    # Shot 01: Desktop Window Companionship
+    # 4) STORE SCREENSHOTS (8 x 1920 x 1080) — ALL grounded in real desktop/Android UI & rendering!
+    # Shot 01: Real Desktop Window + Real Cream-Paper Settings Panel + Windows Taskbar
     s1 = bgs["sun"].copy()
-    draw_mock_app_window(s1, (140, 340, 1140, 980), "VS Code · window-gardener/main.py", theme="vscode")
-    draw_mock_app_window(s1, (1010, 440, 1810, 1005), "Chrome · 今日摸鱼备忘录", theme="light")
-    draw_sill_garden_strip(
-        s1, bank, 140, 1140, 340,
-        plants_spec=[(0, 2, 0.12, 1.0, 0.0), (5, 2, 0.30, 1.0, 0.0), (8, 2, 0.54, 1.0, 1.0), (9, 2, 0.78, 1.0, 1.0)],
-        plant_unit_h=38, lawn=0.95, sway_t=0.4, cat_crush_xs=[430, 910],
+    draw_windows_app_frame(s1, (100, 368, 1180, 965), "Visual Studio Code · window-gardener/main.py", theme="vscode")
+    draw_windows_app_frame(s1, (540, 470, 1460, 1005), "Google Chrome · 摸鱼资讯与待办", theme="light", content="notes")
+    gm_s1, g_s1 = r168.create_manager(1080, xmas_tree=False)
+    r168.populate_garden(gm_s1, g_s1, [(0, 2, 0.12, 1.0, 0.0), (5, 2, 0.32, 1.0, 0.0), (8, 2, 0.56, 1.0, 1.0), (9, 2, 0.80, 1.0, 1.0)])
+    for _ in range(10):
+        gm_s1._update_grass_ripples(0.03, 1080, 168, 430.0, True)
+    r168.compose_strip_with_cat(
+        s1, gm_s1, g_s1, 100, 368,
+        [{"breed": "black", "act": "knead", "fi": 2, "x": 540.0, "moving": False}],
     )
-    draw_sill_garden_strip(
-        s1, bank, 1010, 1810, 440,
-        plants_spec=[(6, 2, 0.18, 1.0, 0.0), (10, 2, 0.50, 1.0, 0.0), (11, 2, 0.82, 1.0, 1.0)],
-        plant_unit_h=36, lawn=0.92, sway_t=0.6, cat_crush_xs=[1280],
+    panel_im = render_real_settings_panel(
+        {"breed": "black", "pond_mode": False, "time_mode": "auto", "weather_mode": "auto"},
+        weather_status="中午 · 晴 22°C", dpi=104,
     )
-    c1a = bank.cat("black", False, "loaf", 2, 128)
-    c1b = bank.cat("orange", False, "birdwatch", 2, 128)
-    c1c = bank.cat("ragdoll", False, "stretch", 2, 128, flip=True)
-    s1.alpha_composite(c1a, (365, 340 - c1a.height))
-    s1.alpha_composite(c1b, (855, 340 - c1b.height))
-    s1.alpha_composite(c1c, (1210, 440 - c1c.height))
-    draw_game_logo(s1, 960, 118, scale=1.08, bank=bank)
+    s1.alpha_composite(panel_im, (1430, 235))
+    draw_windows_taskbar(s1, "13:45", dark=False)
+    draw_game_logo(s1, r168, 640, 92, scale=0.90)
     dr1 = ImageDraw.Draw(s1)
-    draw_pill_tag(dr1, 1420, 225, "窗口标题栏化身猫猫的阳光花园草坪", fill=CARD_BG, text_fill=OUTLINE, size=26)
+    draw_pill_tag(dr1, 1620, 175, "右键小猫呼出真实奶油纸质设置面板", fill=CARD_BG, text_fill=OUTLINE, size=22)
     p1 = os.path.join(out_dir, "shot_01_desktop_companionship.png")
     s1.save(p1); saved.append(p1)
 
-    # Shot 02: 7 Breeds & 31 Feline Habit Animations
+    # Shot 02: 7 Breeds x 31 Habit Animations Catalog
     s2 = bgs["sun"].copy()
     dr2 = ImageDraw.Draw(s2)
-    draw_text_outlined(dr2, (960, 92), "7 种毛色猫咪 × 31 组真实习性动作", get_font(54, "bold"), fill=(255, 208, 88, 255), stroke_w=4, anchor="mm")
-    draw_pill_tag(dr2, 960, 162, "含池塘戏水、扑抓小鱼 · 统一软萌大头 Q 版画风", fill=MINT, text_fill=CREAM, size=24)
-
-    # Top row: all 7 breeds lineup on grass bar
-    draw_shadow_rounded(s2, (90, 225, 1830, 520), radius=24, fill=(255, 253, 247, 238), stroke_w=4)
-    draw_sill_garden_strip(s2, bank, 110, 1810, 468, [(0, 2, 0.05, 1.0, 0.0), (8, 2, 0.50, 1.0, 0.0), (11, 2, 0.94, 1.0, 0.0)], plant_unit_h=30, sway_t=0.2)
+    draw_text_outlined(dr2, (960, 86), "7 种毛色猫咪 × 31 组真实习性动作图鉴", get_font(50, "bold"), fill=(255, 208, 88, 255), stroke_w=4, anchor="mm")
+    draw_pill_tag(dr2, 960, 152, "同一手绘 Q 版大头圆帽画风 · 含池塘抓鱼、戏水、施肥、摇果树", fill=MINT, text_fill=CREAM, size=23)
+    draw_shadow_rounded(s2, (90, 215, 1830, 515), radius=24, fill=(255, 253, 247, 242), stroke_w=4)
+    gm_s2, g_s2 = r144.create_manager(1700, xmas_tree=False)
+    r144.populate_garden(gm_s2, g_s2, [(0, 2, 0.06, 1.0, 0.0), (8, 2, 0.50, 1.0, 0.0), (11, 2, 0.92, 1.0, 0.0)])
     acts_row = [("idle", 0), ("pet1", 1), ("loaf", 2), ("knead", 2), ("groom", 3), ("birdwatch", 2), ("roll", 3)]
-    for i, ((br_id, zh, en), (act, fi)) in enumerate(zip(BREED_LABELS, acts_row)):
-        cx = 235 + i * 240
-        cim = bank.cat(br_id, False, act, fi, 126)
-        s2.alpha_composite(cim, (cx - cim.width // 2, 468 - cim.height))
-        draw_pill_tag(ImageDraw.Draw(s2), cx, 496, zh, fill=CREAM, text_fill=OUTLINE, size=19)
+    cats_s2 = []
+    for i, ((br_id, zh, _), (act, fi)) in enumerate(zip(BREED_LABELS, acts_row)):
+        cats_s2.append({"breed": br_id, "act": act, "fi": fi, "x": float(235 + i * 240)})
+    r144.compose_strip_with_cat(s2, gm_s2, g_s2, 110, 464, cats_s2)
+    dr2 = ImageDraw.Draw(s2)
+    for i, (_, zh, _) in enumerate(BREED_LABELS):
+        draw_pill_tag(dr2, 235 + i * 240, 492, zh, fill=CREAM, text_fill=OUTLINE, size=18)
 
-    # Bottom grid: 6 showcased habit action cards
     habits = [
         ("black", "stretch", 2, "伸大懒腰", "全身舒展咕噜"),
         ("calico", "knead", 2, "踩奶踏踏", "开心亮出小肉垫"),
         ("orange", "scratch", 2, "后脚挠痒", "甩头挠耳朵超拟真"),
         ("siamese", "yawn", 2, "张嘴打哈欠", "犯困眯眼想打盹"),
         ("cow", "play", 2, "扑抓玩耍", "亮爪扑咬窗前微风"),
-        ("blue", "roll", 3, "晒太阳翻肚", "四脚朝天蹭草坪"),
+        ("blue", "fish", 3, "抱鱼炫耀", "荷叶池塘一把捞鱼"),
     ]
     cw, ch = 266, 390
     for idx, (br, act, fi, tit, sub) in enumerate(habits):
         bx0 = 105 + idx * 290
-        by0 = 560
+        by0 = 555
         draw_shadow_rounded(s2, (bx0, by0, bx0 + cw, by0 + ch), radius=20, fill=CARD_BG, stroke_w=4, shadow_offset=(0, 8), shadow_alpha=45)
-        cim = bank.cat(br, False, act, fi, 140)
+        cim = r168.cat_pil(br, False, act, fi, dpi=180)
         s2.alpha_composite(cim, (bx0 + (cw - cim.width) // 2, by0 + 240 - cim.height))
         dr2 = ImageDraw.Draw(s2)
-        dr2.text((bx0 + cw // 2, by0 + 296), tit, font=get_font(27, "bold"), fill=OUTLINE, anchor="mm")
-        dr2.text((bx0 + cw // 2, by0 + 342), sub, font=get_font(19, "reg"), fill=(108, 84, 68, 255), anchor="mm")
+        dr2.text((bx0 + cw // 2, by0 + 296), tit, font=get_font(26, "bold"), fill=OUTLINE, anchor="mm")
+        dr2.text((bx0 + cw // 2, by0 + 342), sub, font=get_font(18, "reg"), fill=(108, 84, 68, 255), anchor="mm")
     p2 = os.path.join(out_dir, "shot_02_breeds_29_actions.png")
     s2.save(p2); saved.append(p2)
 
-    # Shot 03: Watering, Pouch Fertilizing 3x, & Fruit Harvesting
+    # Shot 03: Real Watering -> Fertilizing -> Tree Shaking Harvest (1 real cat per window card)
     s3 = bgs["sun"].copy()
     dr3 = ImageDraw.Draw(s3)
-    draw_text_outlined(dr3, (960, 88), "全自动园丁猫：浇水 · 抱袋施肥 · 摇树摘果", get_font(52, "bold"), fill=(255, 208, 88, 255), stroke_w=4, anchor="mm")
+    draw_text_outlined(dr3, (960, 84), "全自动园丁实景：浇水 · 抱袋施肥 · 摇树摘果", get_font(50, "bold"), fill=(255, 208, 88, 255), stroke_w=4, anchor="mm")
     cards3 = [
-        ("01 主动发现缺水", "举水壶浇灌枯萎幼苗", "water", 2, "black", (228, 340), None, None, [(6, 1, 0.72, 0.3, 0.0)], -1),
-        ("02 抱牛皮纸袋施肥", "营养星光 · 3倍生长加速", "fertilize", 2, "calico", None, (232, 345), None, [(9, 1, 0.74, 1.0, 20.0)], -1),
-        ("03 摇晃果树与麦田", "掉落红苹果 / 橘子 / 樱桃 / 麦粒", "harvest", 3, "orange", None, None, [(320, 548, (228, 62, 58), False), (358, 554, (244, 190, 56), True), (392, 542, (242, 72, 62), False), (420, 552, (228, 62, 58), False)], [(9, 2, 0.74, 1.0, 20.0)], 0),
+        ("01 发现缺水主动浇灌", "水滴抛物线落入花盆中心", "water", 2, "black", 2, [(6, 1, 0.78, 0.25, 0.0)], True),
+        ("02 抱牛皮纸袋施肥 3x 加速", "琥珀颗粒与金绿营养星光萦绕", "fertilize", 2, "calico", 8, [(9, 1, 0.78, 1.0, 25.0)], False),
+        ("03 摇晃麦穗与果树掉落果实", "苹果 / 橘子 / 樱桃 / 麦粒弹跳滚落", "harvest", 3, "orange", 6, [(9, 2, 0.72, 1.0, 25.0)], False),
     ]
-    for i, (t1, t2, act, fi, br, w_arc, f_arc, h_dr, p_spec, sh_idx) in enumerate(cards3):
+    for i, (t1, t2, act, fi, br, job_id, p_spec, pf) in enumerate(cards3):
         bx0 = 90 + i * 595
-        draw_shadow_rounded(s3, (bx0, 165, bx0 + 555, 985), radius=26, fill=CARD_BG, stroke_w=5, shadow_offset=(0, 12), shadow_alpha=65)
-        draw_mock_app_window(s3, (bx0 + 30, 560, bx0 + 525, 945), f"园丁日志 · {t1}", theme="light" if i != 0 else "vscode")
-        gx0, gx1, gy = bx0 + 30, bx0 + 525, 560
-        w_a = (gx0 + w_arc[0], gx0 + w_arc[1]) if w_arc else None
-        f_a = (gx0 + f_arc[0], gx0 + f_arc[1]) if f_arc else None
-        hdr = [(bx0 + hx, hy, col, g) for hx, hy, col, g in h_dr] if h_dr else None
-        draw_sill_garden_strip(s3, bank, gx0, gx1, gy, p_spec, plant_unit_h=44, lawn=0.95, sway_t=0.55, cat_crush_xs=[gx0 + 185], shake_idx=sh_idx, water_arc=w_a, fert_arc=f_a, harvest_drops=hdr)
-        cim = bank.cat(br, False, act, fi, 148)
-        s3.alpha_composite(cim, (gx0 + 185 - cim.width // 2, gy - cim.height))
+        draw_shadow_rounded(s3, (bx0, 155, bx0 + 555, 995), radius=24, fill=CARD_BG, stroke_w=4, shadow_offset=(0, 12), shadow_alpha=65)
+        draw_windows_app_frame(s3, (bx0 + 28, 560, bx0 + 527, 960), f"园丁工作窗 · {t1}", theme="vscode" if i == 0 else "light", content="code" if i == 0 else "notes")
+        gx0, gy = bx0 + 28, 560
+        gw = 499
+        gm3, g3 = r168.create_manager(gw, xmas_tree=False)
+        r168.populate_garden(gm3, g3, p_spec)
+        cat_px = float(gx0 + (155 if i == 1 else 180))
+        gm3.g_x0 = gx0
+        if job_id == 2:
+            for _ in range(20):
+                gm3.update_bits(0.03, gm3.garden_h, 2, 2, 0, fi, cat_px, 30, 24, g3)
+        elif job_id == 8:
+            gm3.fert_burst_plant = 0
+            for _ in range(22):
+                gm3.update_bits(0.03, gm3.garden_h, 2, 8, 0, fi, cat_px, 34, 22, g3)
+        elif job_id == 6:
+            gm3.harvest_burst_plant = 0
+            for _ in range(8):
+                gm3.update_harvest_drops(0.030, gm3.garden_h, 2, r168.dp, 6, 0, fi, g3)
+        r168.compose_strip_with_cat(
+            s3, gm3, g3, gx0, gy,
+            [{"breed": br, "act": act, "fi": fi, "x": cat_px, "job": job_id, "job_plant": 0}],
+            pour_front=pf,
+        )
         dr3 = ImageDraw.Draw(s3)
-        draw_pill_tag(dr3, bx0 + 278, 224, t1, fill=MINT if i != 1 else GOLD, text_fill=CREAM if i != 1 else OUTLINE, size=25)
-        dr3.text((bx0 + 278, 274), t2, font=get_font(22, "bold"), fill=OUTLINE, anchor="mm")
+        draw_pill_tag(dr3, bx0 + 278, 214, t1, fill=MINT if i != 1 else GOLD, text_fill=CREAM if i != 1 else OUTLINE, size=22)
+        dr3.text((bx0 + 278, 262), t2, font=get_font(20, "bold"), fill=OUTLINE, anchor="mm")
     p3 = os.path.join(out_dir, "shot_03_fertilize_and_harvest.png")
     s3.save(p3); saved.append(p3)
 
-    # Shot 04: KuroCat-inspired Swap Hissing Duel
+    # Shot 04: Swap Hiss Duel (Real 2-cat confrontation with real bubbles & crushed grass)
     s4 = bgs["sun"].copy()
     dr4 = ImageDraw.Draw(s4)
-    draw_text_outlined(dr4, (960, 92), "换猫名场面：弓背炸毛互哈交接", get_font(54, "bold"), fill=(238, 108, 96, 255), stroke_w=4, anchor="mm")
-    draw_pill_tag(dr4, 960, 164, "切换品种触发连续互动演出 · 对峙 → 互哈气泡 → 突进接管", fill=CARD_BG, text_fill=OUTLINE, size=24)
-    draw_mock_app_window(s4, (190, 625, 1730, 1015), "桌面主窗台 · 猫咪换班对决现场", theme="vscode")
-    draw_sill_garden_strip(s4, bank, 190, 1730, 625, [(0, 2, 0.10, 1.0, 0.0), (8, 2, 0.25, 1.0, 1.0), (9, 2, 0.80, 1.0, 1.0)], plant_unit_h=42, sway_t=0.4, cat_crush_xs=[690, 1120])
-    cat_l = bank.cat("black", False, "hiss", 4, 176, flip=False)
-    cat_r = bank.cat("siamese", False, "hiss", 5, 176, flip=True)
-    lx, rx = 685 - cat_l.width // 2, 1145 - cat_r.width // 2
-    s4.alpha_composite(cat_l, (lx, 625 - cat_l.height))
-    s4.alpha_composite(cat_r, (rx, 625 - cat_r.height))
-    bub1 = bank.bubble("hiss1", 150)
-    bub2 = bank.bubble("hiss2", 150)
-    bub_s = bank.bubble("shock", 128)
-    s4.alpha_composite(bub1, (685 - bub1.width // 2, 625 - cat_l.height - bub1.height - 14))
-    s4.alpha_composite(bub2, (1145 - bub2.width // 2, 625 - cat_r.height - bub2.height - 14))
-    s4.alpha_composite(bub_s, (915 - bub_s.width // 2, 395))
+    draw_text_outlined(dr4, (960, 88), "换猫名场面：弓背炸毛互哈交接", get_font(52, "bold"), fill=CORAL, stroke_w=4, anchor="mm")
+    draw_pill_tag(dr4, 960, 158, "切换品种触发真实「登场 → 拍击 → 炸毛互哈气泡 → 突进驱离」演出", fill=CARD_BG, text_fill=OUTLINE, size=23)
+    draw_windows_app_frame(s4, (180, 600, 1740, 1005), "桌面活动窗口 · 换猫交接实景", theme="vscode")
+    r192 = RealPromoRenderer(dpi=192)
+    gm_4, g_4 = r192.create_manager(1560, xmas_tree=False)
+    r192.populate_garden(gm_4, g_4, [(0, 2, 0.12, 1.0, 0.0), (8, 2, 0.28, 1.0, 1.0), (9, 2, 0.80, 1.0, 1.0)])
+    r192.compose_strip_with_cat(
+        s4, gm_4, g_4, 180, 600,
+        [
+            {"breed": "black", "act": "hiss", "fi": 4, "x": 740.0, "bubble": "hiss1", "bob_px": -4},
+            {"breed": "siamese", "act": "hiss", "fi": 5, "x": 1110.0, "flip": True, "bubble": "hiss2", "bob_px": 4},
+        ],
+    )
+    shock = r192.bubble_pil("shock", 192)
+    if shock is not None:
+        s4.alpha_composite(shock, (925 - shock.width // 2, 415))
+    draw_windows_taskbar(s4, "15:10", dark=False)
     p4 = os.path.join(out_dir, "shot_04_swap_hiss_duel.png")
     s4.save(p4); saved.append(p4)
 
-    # Shot 05: Winter & Christmas Edition
+    # Shot 05: Real Winter & Christmas Edition (1 cat in Christmas outfit + real snow/fireflies/tree!)
     s5 = bgs["winter"].copy()
     dr5 = ImageDraw.Draw(s5)
-    draw_text_outlined(dr5, (960, 92), "冬日圣诞限定 · 飘雪、圣诞树与红帽金铃铛", get_font(52, "bold"), fill=(255, 224, 128, 255), stroke_w=4, anchor="mm")
-    draw_mock_app_window(s5, (140, 560, 1780, 990), "Winter Edition · 雪夜窗台花园", theme="vscode")
-    draw_sill_garden_strip(
-        s5, bank, 140, 1780, 560,
-        [(3, 2, 0.10, 1.0, 0.0), (4, 2, 0.28, 1.0, 0.0), (8, 2, 0.48, 1.0, 1.0), (9, 2, 0.64, 1.0, 1.0), (11, 2, 0.80, 1.0, 1.0)],
-        plant_unit_h=44, lawn=0.95, snow=True, xmas_tree=True, tree_fi=1, sway_t=0.35, cat_crush_xs=[340, 620, 920, 1250],
+    draw_text_outlined(dr5, (960, 86), "冬日圣诞限定 · 真实雪夜窗台、圣诞树与飘雪", get_font(50, "bold"), fill=(255, 224, 128, 255), stroke_w=4, anchor="mm")
+    draw_pill_tag(dr5, 960, 152, "红帽金铃铛装扮 · 闪灯圣诞树与礼物盒 · 雪夜草坪与萤火虫", fill=MINT, text_fill=CREAM, size=23)
+    draw_windows_app_frame(s5, (140, 560, 1780, 980), "Visual Studio Code · 冬日圣诞窗台", theme="vscode")
+    gm5, g5 = r168.create_manager(1640, xmas_tree=True)
+    r168.populate_garden(gm5, g5, [(3, 2, 0.14, 1.0, 0.0), (4, 2, 0.32, 1.0, 0.0), (8, 2, 0.56, 1.0, 1.0), (11, 2, 0.78, 1.0, 1.0)])
+    for _ in range(45):
+        gm5.update_snow(0.04, 1640, gm5.garden_h, 168, True)
+        gm5.update_fireflies(0.04, 1640, gm5.garden_h, r168.dp, True)
+    r168.compose_strip_with_cat(
+        s5, gm5, g5, 140, 560,
+        [{"breed": "black", "xmas": True, "act": "loaf", "fi": 2, "x": 810.0}],
+        xmas_tree=True, snow_enabled=True, time_phase="night", weather="snow",
     )
-    for cx, br, act, fi, fl in [(340, "black", "idle", 0, False), (620, "siamese", "fertilize", 2, False), (920, "orange", "loaf", 2, False), (1250, "calico", "pet1", 2, True)]:
-        cim = bank.cat(br, True, act, fi, 146, flip=fl)
-        s5.alpha_composite(cim, (cx - cim.width // 2, 560 - cim.height))
-    draw_snow_overlay(s5, 1920, 1080, t=1.2, seed=25, count=70)
+    draw_windows_taskbar(s5, "21:30", dark=True)
     p5 = os.path.join(out_dir, "shot_05_winter_xmas_edition.png")
     s5.save(p5); saved.append(p5)
 
-    # Shot 06: PC + Android 4-Edge Dual Platform
+    # Shot 06: Windows PC (with Taskbar auto-fallback) + Authentic Android 4-Edge App UI!
     s6 = bgs["sun"].copy()
     dr6 = ImageDraw.Draw(s6)
-    draw_text_outlined(dr6, (960, 90), "Windows PC × Android 手机四边环绕养猫", get_font(52, "bold"), fill=(255, 208, 88, 255), stroke_w=4, anchor="mm")
-    draw_pill_tag(dr6, 560, 165, "Windows：花田 / 池塘一键切换 · 吸附窗口", fill=CARD_BG, text_fill=OUTLINE, size=22)
-    draw_pill_tag(dr6, 1480, 165, "Android：手机四边皆可种菜抓鱼 · 不挡操作", fill=MINT, text_fill=CREAM, size=22)
+    draw_text_outlined(dr6, (960, 86), "Windows PC × Android 手机四边全能养猫", get_font(50, "bold"), fill=(255, 208, 88, 255), stroke_w=4, anchor="mm")
+    draw_pill_tag(dr6, 560, 156, "Windows：窗口切换自动跟随 · 最大化落回任务栏", fill=CARD_BG, text_fill=OUTLINE, size=21)
+    draw_pill_tag(dr6, 1480, 156, "Android：实机奶油界面 × 顶/底/左/右四边种菜抓鱼", fill=MINT, text_fill=CREAM, size=21)
 
-    draw_mock_app_window(s6, (90, 480, 1120, 980), "Windows · 小猫园丁桌面挂件", theme="vscode")
-    draw_sill_garden_strip(s6, bank, 90, 1120, 480, [(0, 2, 0.14, 1.0, 0.0), (8, 2, 0.45, 1.0, 1.0), (9, 2, 0.78, 1.0, 1.0)], plant_unit_h=38, xmas_tree=True, sway_t=0.4, cat_crush_xs=[340, 690])
-    pc_c1 = bank.cat("black", False, "water", 2, 128)
-    pc_c2 = bank.cat("orange", False, "loaf", 2, 124, flip=True)
-    s6.alpha_composite(pc_c1, (280, 480 - pc_c1.height))
-    s6.alpha_composite(pc_c2, (640, 480 - pc_c2.height))
-
-    draw_android_phone_mockup(s6, bank, 1500, 610, phone_h=720, t=0.8, four_edge=True, pond_mode=True)
+    draw_windows_app_frame(s6, (90, 460, 1110, 975), "Windows 桌面窗口 · 小猫园丁（切换窗口自动吸附）", theme="vscode")
+    gm6, g6 = r168.create_manager(1020, xmas_tree=False)
+    r168.populate_garden(gm6, g6, [(0, 2, 0.14, 1.0, 0.0), (8, 2, 0.45, 1.0, 1.0), (9, 2, 0.78, 1.0, 1.0)])
+    r168.compose_strip_with_cat(s6, gm6, g6, 90, 460, [{"breed": "orange", "act": "crawl", "fi": 1, "x": 520.0, "moving": True}])
+    draw_windows_taskbar(s6, "11:20", dark=False)
+    draw_real_android_phone(s6, r144, 1500, 610, phone_h=740, t=0.6, pond_mode=True, four_edge=True)
     p6 = os.path.join(out_dir, "shot_06_pc_android_dual_platform.png")
     s6.save(p6); saved.append(p6)
 
-    # Shot 07: NEW! Lotus Fish Pond Mode (Splashing & Catching Colorful Fish)
+    # Shot 07: REAL Pond Mode Showcase (2 clean separate windows showing Splash + Fish Catch!)
     s7 = bgs["sun"].copy()
     dr7 = ImageDraw.Draw(s7)
-    draw_text_outlined(dr7, (960, 90), "全新「鱼儿小池塘」：踩水戏水 · 抱鱼炫耀", get_font(52, "bold"), fill=(108, 224, 240, 255), stroke_w=4, anchor="mm")
-    draw_pill_tag(dr7, 960, 162, "金鱼 / 蓝青鳉 / 柠檬鱼 / 丹顶锦鲤自在游弋 · 猫咪扑捉四溅水花", fill=MINT, text_fill=CREAM, size=24)
+    draw_text_outlined(dr7, (960, 78), "「鱼儿小池塘」真实实景：踩水涟漪 · 抱鱼炫耀", get_font(50, "bold"), fill=(96, 224, 244, 255), stroke_w=4, anchor="mm")
+    draw_pill_tag(dr7, 960, 144, "无绿边澄澈水面 · S形摆尾游鱼（金鱼/蓝青鳉/柠檬鱼/丹顶锦鲤）· 水花波纹联动", fill=MINT, text_fill=CREAM, size=22)
 
-    draw_mock_app_window(s7, (130, 560, 1790, 1005), "Pond Mode · 窗台荷叶小池塘", theme="vscode")
-    draw_pond_strip(s7, bank, 130, 1790, 560, unit_h=46, sway_t=0.75, snow=False, splash_xs=[490, 1020, 1390], xmas_tree=False)
-    p_c1 = bank.cat("black", False, "splash", 3, 148)
-    p_c2 = bank.cat("orange", False, "fish", 3, 148)
-    p_c3 = bank.cat("calico", False, "fish", 1, 148, flip=True)
-    s7.alpha_composite(p_c1, (490 - p_c1.width // 2, 560 - p_c1.height))
-    s7.alpha_composite(p_c2, (985 - p_c2.width // 2, 560 - p_c2.height))
-    s7.alpha_composite(p_c3, (1410 - p_c3.width // 2, 560 - p_c3.height))
+    # Panel A (left/top): Orange cat scooping fish in sunlit pond
+    draw_windows_app_frame(s7, (90, 435, 930, 975), "Chrome · 日间池塘抓鱼（每窗一只猫猫自在捕鱼）", theme="light", content="notes")
+    gm7a, g7a = r168.create_manager(840, xmas_tree=False)
+    r168.populate_garden(gm7a, g7a, [(0, 2, 0.2, 1.0, 0.0)])
+    gm7a.g_x0 = 90
+    gm7a.pond_splash_x = 420.0
+    for _ in range(12):
+        gm7a.advance_pond(g7a, 0.03, 840, gm7a.garden_h, 168, 0.78, 10, 0, 3, 490.0, False)
+    r168.compose_strip_with_cat(
+        s7, gm7a, g7a, 90, 435,
+        [{"breed": "orange", "act": "fish", "fi": 3, "x": 490.0, "job": 10, "job_plant": 0}],
+        pond_mode=True, pour_front=False,
+    )
+
+    # Panel B (right/bottom): Black cat wading & splashing in VS Code pond
+    draw_windows_app_frame(s7, (990, 435, 1830, 975), "VS Code · 踩水戏水波纹（扑溅水花惊散游鱼）", theme="vscode")
+    gm7b, g7b = r168.create_manager(840, xmas_tree=False)
+    r168.populate_garden(gm7b, g7b, [(0, 2, 0.2, 1.0, 0.0)])
+    gm7b.g_x0 = 990
+    gm7b.pond_splash_x = 410.0
+    for _ in range(14):
+        gm7b.advance_pond(g7b, 0.03, 840, gm7b.garden_h, 168, 0.78, 12, 0, 1, 410.0, True)
+    r168.compose_strip_with_cat(
+        s7, gm7b, g7b, 990, 435,
+        [{"breed": "black", "act": "splash", "fi": 2, "x": 1400.0, "job": 12, "moving": True}],
+        pond_mode=True, pour_front=True,
+    )
+    draw_windows_taskbar(s7, "16:08", dark=False)
     dr7 = ImageDraw.Draw(s7)
-    draw_pill_tag(dr7, 490, 325, "趴岸啪嗒戏水花", fill=CARD_BG, text_fill=OUTLINE, size=22)
-    draw_pill_tag(dr7, 1000, 325, "双爪抱住大红鲤!", fill=GOLD, text_fill=OUTLINE, size=22)
-    draw_pill_tag(dr7, 1410, 325, "俯身猛扑捞活鱼", fill=CARD_BG, text_fill=OUTLINE, size=22)
+    draw_pill_tag(dr7, 510, 224, "双爪抱起活蹦乱跳的金鱼！", fill=GOLD, text_fill=OUTLINE, size=21)
+    draw_pill_tag(dr7, 1410, 224, "浅水踏浪激起动态波纹与水滴", fill=CARD_BG, text_fill=OUTLINE, size=21)
     p7 = os.path.join(out_dir, "shot_07_pond_fishing_splash.png")
     s7.save(p7); saved.append(p7)
+
+    # Shot 08: Real Time-of-Day (Dawn/Noon/Dusk/Night) & Weather (Sunny/Rain/Snow)
+    s8 = bgs["dusk"].copy()
+    dr8 = ImageDraw.Draw(s8)
+    draw_text_outlined(dr8, (960, 72), "全新昼夜光影 × 本地实时天气联动", get_font(50, "bold"), fill=(255, 214, 112, 255), stroke_w=4, anchor="mm")
+    draw_pill_tag(dr8, 960, 134, "读取电脑时间切换 清晨 / 中午 / 黄昏 / 晚上 · 实时天气 晴 / 雨 / 雪 · 设置面板自由指定", fill=MINT, text_fill=CREAM, size=21)
+
+    grid_specs = [
+        (60, 355, 815, 560, "dawn", "sunny", False, "清晨 · 晨曦花田", "black", "stretch", 2, "light"),
+        (855, 355, 1610, 560, "noon", "sunny", False, "中午 · 阳光麦田果树", "orange", "idle", 1, "light"),
+        (60, 775, 815, 1005, "dusk", "rain", False, "黄昏 · 雨丝湿润浇灌", "calico", "loaf", 2, "vscode"),
+        (855, 775, 1610, 1005, "night", "sunny", True, "夜晚 · 萤火虫小池塘", "siamese", "fish", 3, "vscode"),
+    ]
+    for wx0, wy0, wx1, wy1, ph, wt, pm, lbl, br, act, fi, th in grid_specs:
+        draw_windows_app_frame(s8, (wx0, wy0, wx1, wy1), lbl, theme=th, content="notes" if th == "light" else "code")
+        ww = wx1 - wx0
+        gm_q, g_q = r144.create_manager(ww, xmas_tree=False)
+        r144.populate_garden(gm_q, g_q, [(0, 2, 0.14, 1.0, 0.0), (5, 2, 0.36, 1.0, 0.0), (9, 2, 0.78, 1.0, 1.0)])
+        for p_inst in g_q.plants:
+            p_inst.wet = 0.75 if wt == "rain" else 0.0
+        for _ in range(36):
+            if wt == "rain":
+                gm_q.update_rain(0.03, g_q, ww, gm_q.garden_h, 144, 0.78, pm, True)
+            if ph == "night":
+                gm_q.update_fireflies(0.04, ww, gm_q.garden_h, r144.dp, True)
+            if pm:
+                gm_q.advance_pond(g_q, 0.03, ww, gm_q.garden_h, 144, 0.78, 0, -1, 0, None, False)
+        r144.compose_strip_with_cat(
+            s8, gm_q, g_q, wx0, wy0,
+            [{"breed": br, "act": act, "fi": fi, "x": float(wx0 + ww * 0.46), "job": 10 if pm else 0}],
+            pond_mode=pm, time_phase=ph, weather=wt, pour_front=False,
+        )
+
+    # Compact real time/weather SettingsPanel on the right column
+    small_panel = render_real_settings_panel(
+        {"time_mode": "dusk", "weather_mode": "rain", "pond_mode": False},
+        weather_status="黄昏 · 雨 15°C", dpi=70,
+    )
+    s8.alpha_composite(small_panel, (1615, 255))
+    draw_windows_taskbar(s8, "18:15", dark=True)
+    p8 = os.path.join(out_dir, "shot_08_time_of_day_and_weather.png")
+    s8.save(p8); saved.append(p8)
 
     return saved
 

@@ -160,13 +160,13 @@ class GardenSandboxView @JvmOverloads constructor(
             }
             "fish" -> {
                 catSim.pondMode = true
-                primaryGarden.ensurePondFish(max(300, (width / density).roundToInt()))
+                primaryGarden.ensurePondFish(max(300, ((width - 24f * density) / density).roundToInt()))
                 catSim.job = 9
                 catSim.jobPlant = primaryGarden.catchableFish().takeIf { it >= 0 } ?: 0
             }
             "splash" -> {
                 catSim.pondMode = true
-                primaryGarden.ensurePondFish(max(300, (width / density).roundToInt()))
+                primaryGarden.ensurePondFish(max(300, ((width - 24f * density) / density).roundToInt()))
                 catSim.job = 11
                 catSim.jobPlant = 0
             }

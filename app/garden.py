@@ -503,7 +503,8 @@ class GardenManager:
                 f.vx = -abs(f.vx) * 0.5
                 f.dir = -1
 
-            px_vx_dp = abs(f.vx) * eff_band / max(0.5, dp)
+            active_band = max(40.0 * dp, float(self.band_w)) if self.band_w > 0 else eff_band
+            px_vx_dp = abs(f.vx) * active_band / max(0.5, dp)
             f.tail_phase += dt * (3.6 + px_vx_dp * 0.14 + (1.8 if f.scared > 0.0 else 0.0))
 
         # Walking wake ripples + splash mist & dynamic surface waves when cat moves through pond
