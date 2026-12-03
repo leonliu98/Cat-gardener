@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
@@ -30,12 +31,16 @@ import com.catgardener.app.MainActivity
 import com.catgardener.app.R
 import com.catgardener.app.assets.CatSpriteSet
 import com.catgardener.app.assets.PlantAndDecorAssets
+import com.catgardener.app.data.WeatherRepository
 import com.catgardener.app.engine.CatSimulation
 import com.catgardener.app.engine.GardenSimulation
 import com.catgardener.app.model.AppConfig
 import com.catgardener.app.model.CatActions
 import com.catgardener.app.model.ConfigStore
+import com.catgardener.app.model.EnvironmentResolver
 import com.catgardener.app.model.ScreenEdge
+import com.catgardener.app.model.WeatherKind
+import com.catgardener.app.model.WeatherMode
 import com.catgardener.app.render.GardenCanvasRenderer
 import java.util.EnumMap
 import kotlin.math.abs
@@ -133,6 +138,9 @@ class CatOverlayService : Service() {
         startAsForeground()
         attachWindows()
         ConfigStore.addListener(configListener)
+        if (cfg.weatherMode == WeatherMode.AUTO) {
+            WeatherRepository.maybePoll(this)
+        }
 
         lastTickNs = System.nanoTime()
         runningLoop = true
@@ -247,6 +255,9 @@ class CatOverlayService : Service() {
             catSim.jobPlant = -1
             catSim.nextJobMs = SystemClock.uptimeMillis() + 300L
             catSim.rushUntilMs = SystemClock.uptimeMillis() + 12000L
+        }
+        if (cfg.weatherMode == WeatherMode.AUTO) {
+            WeatherRepository.maybePoll(this)
         }
         if (catSim.activeEdge !in cfg.enabledEdges) {
             val next = cfg.enabledEdges.firstOrNull() ?: ScreenEdge.BOTTOM
@@ -378,6 +389,11 @@ class CatOverlayService : Service() {
     }
 
     private fun stepSimulation(dt: Float, nowMs: Long) {
+        if (cfg.weatherMode == WeatherMode.AUTO) {
+            WeatherRepository.maybePoll(this)
+        }
+        val phase = EnvironmentResolver.resolveTimePhase(cfg.timeMode)
+        val effWeather = WeatherRepository.resolveWeather(cfg.weatherMode)
         val waterBmp = activeSprites.frame("water", 0, false)
         val fertBmp = activeSprites.frame("fertilize", 0, false)
         val waterStandDx = (0.89f - 0.5f) * waterBmp.width
@@ -441,8 +457,12 @@ class CatOverlayService : Service() {
                     val sIdx = (p.sp * 3 + p.stage).coerceIn(0, plantAssets.scaledPlants.lastIndex)
                     plantAssets.scaledPlants[sIdx].first.height
                 },
-                snowEnabled = cfg.snowEnabled && cfg.showGarden,
-                W = span
+                snowEnabled = (effWeather == WeatherKind.SNOW) && cfg.showGarden,
+                W = span,
+                weather = effWeather,
+                timePhase = phase,
+                pondMode = cfg.pondMode,
+                lawn = cfg.lawn
             )
         }
     }
@@ -554,6 +574,8 @@ class CatOverlayService : Service() {
             val geom = edgeGeometry(edge)
             val span = geom[4]
             val isCatHere = (catSim.activeEdge == edge) && !catSim.dragging && !catSim.falling && !catSim.climbingBack
+            val phase = EnvironmentResolver.resolveTimePhase(cfg.timeMode)
+            val effWeather = WeatherRepository.resolveWeather(cfg.weatherMode)
 
             canvas.save()
             GardenCanvasRenderer.applyEdgeTransform(canvas, edge, width.toFloat(), height.toFloat())
@@ -564,19 +586,22 @@ class CatOverlayService : Service() {
                 density = density,
                 lawn = cfg.lawn,
                 christmasTree = cfg.christmasTree,
-                snowEnabled = cfg.snowEnabled,
+                snowEnabled = effWeather == WeatherKind.SNOW,
                 pondMode = cfg.pondMode,
                 garden = gSim,
                 assets = plantAssets,
                 catLx = if (isCatHere) catSim.x else null,
                 activeJob = if (isCatHere) catSim.job else 0,
-                activeJobPlant = if (isCatHere) catSim.jobPlant else -1
+                activeJobPlant = if (isCatHere) catSim.jobPlant else -1,
+                timePhase = phase,
+                weather = effWeather
             )
             canvas.restore()
         }
     }
 
     private inner class CatOverlayView(context: Context) : View(context) {
+        private val catPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private var bmp: Bitmap = activeSprites.frame("idle", 0, false)
         private var bubble: Bitmap? = null
         private var drawEdge: ScreenEdge = ScreenEdge.BOTTOM
@@ -605,9 +630,12 @@ class CatOverlayService : Service() {
         override fun onDraw(canvas: Canvas) {
             canvas.save()
             GardenCanvasRenderer.applyEdgeTransform(canvas, drawEdge, width.toFloat(), height.toFloat())
+            val phase = EnvironmentResolver.resolveTimePhase(cfg.timeMode)
+            val effWeather = WeatherRepository.resolveWeather(cfg.weatherMode)
+            catPaint.colorFilter = GardenCanvasRenderer.catColorFilter(phase, effWeather)
             val drawX = (localW - bmp.width) * 0.5f
             val drawY = (localH - bmp.height).toFloat()
-            canvas.drawBitmap(bmp, drawX, drawY, null)
+            canvas.drawBitmap(bmp, drawX, drawY, catPaint)
             GardenCanvasRenderer.drawBubbleAbove(canvas, bubble, localW * 0.5f, drawY, density)
             if (drawEdge == ScreenEdge.BOTTOM) {
                 GardenCanvasRenderer.drawHearts(canvas, catSim, density, winX, winY)
@@ -687,6 +715,7 @@ class CatOverlayService : Service() {
     }
 
     private inner class SwapOverlayView(context: Context) : View(context) {
+        private val catPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private var bmp: Bitmap = activeSprites.frame("idle", 0, false)
         private var bubble: Bitmap? = null
         private var drawEdge: ScreenEdge = ScreenEdge.BOTTOM
@@ -704,9 +733,12 @@ class CatOverlayService : Service() {
         override fun onDraw(canvas: Canvas) {
             canvas.save()
             GardenCanvasRenderer.applyEdgeTransform(canvas, drawEdge, width.toFloat(), height.toFloat())
+            val phase = EnvironmentResolver.resolveTimePhase(cfg.timeMode)
+            val effWeather = WeatherRepository.resolveWeather(cfg.weatherMode)
+            catPaint.colorFilter = GardenCanvasRenderer.catColorFilter(phase, effWeather)
             val drawX = (localW - bmp.width) * 0.5f
             val drawY = (localH - bmp.height).toFloat()
-            canvas.drawBitmap(bmp, drawX, drawY, null)
+            canvas.drawBitmap(bmp, drawX, drawY, catPaint)
             GardenCanvasRenderer.drawBubbleAbove(canvas, bubble, localW * 0.5f, drawY, density)
             canvas.restore()
         }

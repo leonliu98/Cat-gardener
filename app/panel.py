@@ -2,7 +2,11 @@
 import ctypes
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import BREED_LIST, CAT_MIN, CAT_MAX, PLANT_MIN, PLANT_MAX, FPS_OPTIONS
+from .config import (
+    BREED_LIST, CAT_MIN, CAT_MAX, PLANT_MIN, PLANT_MAX, FPS_OPTIONS,
+    TIME_MODES, WEATHER_MODES,
+)
+from .environment import TIME_LABELS, WEATHER_LABELS
 from .win32_api import (
     user32, POINT, RECT, MONITORINFO,
     WS_POPUP, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -57,7 +61,7 @@ class SettingsPanel:
         self.hwnd = None
         self.open_flag = False
         self.w = 340
-        self.h = 608
+        self.h = 640
         self.dpi = 96
         self.hover_id = None
         self.drag_slider = -1
@@ -99,58 +103,73 @@ class SettingsPanel:
         usable = W - pad_x * 2
         row1_n = 4
         bw1 = (usable - gap * (row1_n - 1)) // row1_n
-        y1 = D(84)
-        bh = D(28)
+        y1 = D(74)
+        bh = D(26)
         for i in range(4):
             x0 = pad_x + i * (bw1 + gap)
             self.hits[f"breed:{BREED_LIST[i][0]}"] = (x0, y1, x0 + bw1, y1 + bh)
 
         row2_n = 3
         bw2 = (usable - gap * (row2_n - 1)) // row2_n
-        y2 = y1 + bh + D(6)
+        y2 = y1 + bh + D(5)
         for i in range(3):
             x0 = pad_x + i * (bw2 + gap)
             self.hits[f"breed:{BREED_LIST[4 + i][0]}"] = (x0, y2, x0 + bw2, y2 + bh)
 
         # 4 Feature toggles (2x2 grid)
-        ty1 = D(176)
+        ty1 = D(158)
         tw = (usable - gap) // 2
-        th = D(28)
+        th = D(25)
         toggles = [
             ("toggle:outfit", 0, 0),
             ("toggle:tree", 1, 0),
-            ("toggle:snow", 0, 1),
+            ("weather:refresh", 0, 1),
             ("toggle:autostart", 1, 1),
         ]
         for key, col, row in toggles:
             x0 = pad_x + col * (tw + gap)
-            y0 = ty1 + row * (th + D(6))
+            y0 = ty1 + row * (th + D(5))
             self.hits[key] = (x0, y0, x0 + tw, y0 + th)
 
         # Scene mode selector row (Garden vs Pond)
-        sy_mode = D(242)
+        sy_mode = D(218)
         for col, mkey in ((0, "scene:garden"), (1, "scene:pond")):
             x0 = pad_x + col * (tw + gap)
             self.hits[mkey] = (x0, sy_mode, x0 + tw, sy_mode + th)
 
+        # Time-of-day selector row (auto / dawn / noon / dusk / night)
+        ty_time = D(270)
+        th_s = D(24)
+        tw5 = (usable - gap * (len(TIME_MODES) - 1)) // len(TIME_MODES)
+        for i, tm in enumerate(TIME_MODES):
+            x0 = pad_x + i * (tw5 + gap)
+            self.hits[f"time:{tm}"] = (x0, ty_time, x0 + tw5, ty_time + th_s)
+
+        # Weather selector row (auto / sunny / rain / snow)
+        wy = D(321)
+        ww4 = (usable - gap * (len(WEATHER_MODES) - 1)) // len(WEATHER_MODES)
+        for i, wm in enumerate(WEATHER_MODES):
+            x0 = pad_x + i * (ww4 + gap)
+            self.hits[f"weather:{wm}"] = (x0, wy, x0 + ww4, wy + th_s)
+
         # FPS selector row (30 / 45 / 60 / 120)
-        fy = D(298)
+        fy = D(372)
         fw = (usable - gap * (len(FPS_OPTIONS) - 1)) // len(FPS_OPTIONS)
-        fh = D(26)
+        fh = D(24)
         for i, fps_val in enumerate(FPS_OPTIONS):
             x0 = pad_x + i * (fw + gap)
             self.hits[f"fps:{fps_val}"] = (x0, fy, x0 + fw, fy + fh)
 
         # 3 Sliders
         sx0, sx1 = D(22), W - D(22)
-        for idx, sy_dip in enumerate((360, 412, 464)):
+        for idx, sy_dip in enumerate((422, 470, 518)):
             sy = D(sy_dip)
             self.slider_tracks.append((sx0, sy, sx1, sy + D(8)))
             self.hits[f"slider:{idx}"] = (D(14), sy - D(12), W - D(14), sy + D(20))
 
         # Reset button & Close button
-        self.hits["reset"] = (D(20), D(500), W - D(20), D(534))
-        self.hits["close"] = (W - D(92), H - D(44), W - D(18), H - D(14))
+        self.hits["reset"] = (D(20), D(552), W - D(20), D(584))
+        self.hits["close"] = (W - D(92), H - D(42), W - D(18), H - D(14))
 
     def _draw_bgra(self) -> bytes:
         D = self._dip
@@ -170,7 +189,7 @@ class SettingsPanel:
         d.rounded_rectangle([0, 0, W * S - 1, H * S - 1], radius=D(16) * S, fill=C_PAPER, outline=C_LINE, width=max(2, S))
         # Header straw band
         d.rounded_rectangle(
-            [D(6) * S, D(6) * S, (W - D(6)) * S, D(50) * S],
+            [D(6) * S, D(6) * S, (W - D(6)) * S, D(46) * S],
             radius=D(12) * S, fill=C_BAND, outline=C_BAND_LINE, width=S
         )
 
@@ -180,17 +199,17 @@ class SettingsPanel:
         f_pill_b = _load_font(D(12) * S, bold=True)
         f_small = _load_font(D(11) * S, bold=False)
 
-        d.text((D(18) * S, D(16) * S), "小猫园丁 · 温暖设置", fill=C_INK, font=f_title)
+        d.text((D(18) * S, D(14) * S), "小猫园丁 · 温暖设置", fill=C_INK, font=f_title)
 
         # Tiny sprout icon on header right
-        scx, scy = (W - D(28)) * S, D(25) * S
+        scx, scy = (W - D(28)) * S, D(23) * S
         s_sz = D(6) * S
         d.line([(scx, scy + s_sz // 2), (scx, scy + s_sz * 2)], fill=C_MINT_DK, width=2 * S)
         d.polygon([(scx, scy), (scx - s_sz, scy - s_sz // 2), (scx - s_sz, scy + s_sz // 3), (scx, scy + s_sz)], fill=C_MINT, outline=C_LINE)
         d.polygon([(scx, scy), (scx + s_sz, scy - s_sz // 2), (scx + s_sz, scy + s_sz // 3), (scx, scy + s_sz)], fill=C_MINT, outline=C_LINE)
 
         # Section 1: Cat breed selector
-        d.text((D(18) * S, D(60) * S), "选择小猫（切换时会弓背互哈登场）", fill=C_INK2, font=f_sec)
+        d.text((D(18) * S, D(54) * S), "选择小猫（切换时会弓背互哈登场）", fill=C_INK2, font=f_sec)
         for bid, bname, bcol in BREED_LIST:
             key = f"breed:{bid}"
             rect = self.hits[key]
@@ -211,30 +230,35 @@ class SettingsPanel:
             ty = dcy - th // 2 - S * 2
             d.text((tx, ty), bname, fill=C_INK, font=font)
 
-        # Section 2: Christmas & Startup toggles
-        d.text((D(18) * S, D(154) * S), "节日彩蛋与系统设置", fill=C_INK2, font=f_sec)
+        # Section 2: Christmas & System toggles
+        d.text((D(18) * S, D(138) * S), "节日彩蛋与实时设置", fill=C_INK2, font=f_sec)
+        wsnap = self.engine.weather_client.snapshot()
+        w_fetching = bool(wsnap.get("fetching"))
         toggle_defs = [
             ("toggle:outfit", "圣诞装扮", cfg.christmas_outfit, True),
             ("toggle:tree", "圣诞树彩蛋", cfg.christmas_tree, True),
-            ("toggle:snow", "窗台飘雪", cfg.snow_enabled, True),
+            ("weather:refresh", "获取天气中..." if w_fetching else "刷新实时天气", bool(wsnap.get("has_live")), False),
             ("toggle:autostart", "开机自启动", cfg.autostart, False),
         ]
         for key, label, on, festive in toggle_defs:
             rect = self.hits[key]
             hot = (self.hover_id == key)
-            if on:
+            if key == "weather:refresh":
+                fill = C_PILL_HOVER if hot else (C_MINT if on else C_PAPER2)
+                line = C_LINE if on else C_PILL_OFF_LINE
+            elif on:
                 fill = (C_XMAS_HOVER if hot else C_XMAS) if festive else (C_MINT_HOVER if hot else C_MINT)
                 line = C_LINE
             else:
                 fill = C_PILL_HOVER if hot else C_PAPER2
                 line = C_PILL_OFF_LINE
             d.rounded_rectangle(sr(rect), radius=(rect[3] - rect[1]) * S // 2, fill=fill, outline=line, width=S)
-            font = f_pill_b if on else f_pill
+            font = f_pill_b if (on and key != "weather:refresh") else f_pill
             tb = d.textbbox((0, 0), label, font=font)
             tw, th = tb[2] - tb[0], tb[3] - tb[1]
             cx = ((rect[0] + rect[2]) // 2) * S
             cy = ((rect[1] + rect[3]) // 2) * S
-            if on:
+            if on and key != "weather:refresh":
                 # Draw crisp vector checkmark to the left of label (never missing-glyph box)
                 tx = cx - tw // 2 + D(7) * S
                 ck_x = tx - D(14) * S
@@ -268,8 +292,49 @@ class SettingsPanel:
                 tx = cx - tw // 2
             d.text((tx, cy - th // 2 - S * 2), label, fill=C_INK, font=font)
 
+        # Section 2.3: Time-of-day lighting (auto / dawn / noon / dusk / night)
+        d.text((D(18) * S, D(251) * S), "时段光影（随电脑时间 / 自选）", fill=C_INK2, font=f_sec)
+        for tm in TIME_MODES:
+            key = f"time:{tm}"
+            rect = self.hits[key]
+            on = (cfg.time_mode == tm)
+            hot = (self.hover_id == key)
+            fill = (C_STRAW if on else (C_PILL_HOVER if hot else C_PAPER2))
+            if on and hot:
+                fill = C_STRAW_DK
+            line = C_LINE if on else C_PILL_OFF_LINE
+            d.rounded_rectangle(sr(rect), radius=(rect[3] - rect[1]) * S // 2, fill=fill, outline=line, width=S)
+            lbl = TIME_LABELS.get(tm, tm)
+            font = f_pill_b if on else f_pill
+            tb = d.textbbox((0, 0), lbl, font=font)
+            tw, th = tb[2] - tb[0], tb[3] - tb[1]
+            cx = ((rect[0] + rect[2]) // 2) * S
+            cy = ((rect[1] + rect[3]) // 2) * S
+            d.text((cx - tw // 2, cy - th // 2 - S * 2), lbl, fill=C_INK, font=font)
+
+        # Section 2.4: Weather selector (auto / sunny / rain / snow) + live status summary
+        d.text((D(18) * S, D(302) * S), "天气效果", fill=C_INK2, font=f_sec)
+        status_txt = self.engine.weather_client.status_text(cfg.time_mode, cfg.weather_mode)
+        stb = d.textbbox((0, 0), status_txt, font=f_small)
+        d.text(((W - D(18)) * S - (stb[2] - stb[0]), D(303) * S), status_txt, fill=C_MINT_DK, font=f_small)
+        for wm in WEATHER_MODES:
+            key = f"weather:{wm}"
+            rect = self.hits[key]
+            on = (cfg.weather_mode == wm)
+            hot = (self.hover_id == key)
+            fill = (C_MINT_HOVER if hot else C_MINT) if on else (C_PILL_HOVER if hot else C_PAPER2)
+            line = C_LINE if on else C_PILL_OFF_LINE
+            d.rounded_rectangle(sr(rect), radius=(rect[3] - rect[1]) * S // 2, fill=fill, outline=line, width=S)
+            lbl = WEATHER_LABELS.get(wm, wm)
+            font = f_pill_b if on else f_pill
+            tb = d.textbbox((0, 0), lbl, font=font)
+            tw, th = tb[2] - tb[0], tb[3] - tb[1]
+            cx = ((rect[0] + rect[2]) // 2) * S
+            cy = ((rect[1] + rect[3]) // 2) * S
+            d.text((cx - tw // 2, cy - th // 2 - S * 2), lbl, fill=C_INK, font=font)
+
         # Section 2.5: FPS selector (30 / 45 / 60 / 120)
-        d.text((D(18) * S, D(277) * S), "刷新帧率", fill=C_INK2, font=f_sec)
+        d.text((D(18) * S, D(353) * S), "刷新帧率", fill=C_INK2, font=f_sec)
         for fps_val in FPS_OPTIONS:
             key = f"fps:{fps_val}"
             rect = self.hits[key]
@@ -313,7 +378,7 @@ class SettingsPanel:
             d.ellipse([kx * S - dr, kcy - dr, kx * S + dr, kcy + dr], fill=C_STRAW)
 
         # Divider + Reset pill
-        d.line([(D(20) * S, D(490) * S), ((W - D(20)) * S, D(490) * S)], fill=C_DIV, width=S)
+        d.line([(D(20) * S, D(542) * S), ((W - D(20)) * S, D(542) * S)], fill=C_DIV, width=S)
         r_rect = self.hits["reset"]
         flash = (self.reset_flash_until != 0 and now < self.reset_flash_until)
         r_hot = (self.hover_id == "reset")
@@ -367,7 +432,7 @@ class SettingsPanel:
     def open_near(self, sx: int, sy: int, sw: int, sh: int, dpi: int, target_hwnd):
         self.dpi = dpi
         self.w = self._dip(340)
-        self.h = self._dip(608)
+        self.h = self._dip(640)
         self.target_hwnd = target_hwnd
         self.hover_id = None
         self.drag_slider = -1
@@ -413,7 +478,7 @@ class SettingsPanel:
         if msg == WM_LBUTTONDOWN:
             x = ctypes.c_short(lp & 0xFFFF).value
             y = ctypes.c_short((lp >> 16) & 0xFFFF).value
-            if y < self._dip(50):
+            if y < self._dip(46):
                 user32.ReleaseCapture()
                 user32.SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
                 return 0
@@ -476,6 +541,10 @@ class SettingsPanel:
                 self.engine.toggle_option(hit)
                 self._push()
                 return 0
+            if hit and (hit.startswith("time:") or hit.startswith("weather:")):
+                self.engine.toggle_option(hit)
+                self._push()
+                return 0
             if hit and hit.startswith("fps:"):
                 fps_val = int(hit.split(":", 1)[1])
                 self.engine.set_fps(fps_val)
@@ -506,7 +575,7 @@ class SettingsPanel:
             px, py = p.x - r.left, p.y - r.top
             if 0 <= px < self.w and 0 <= py < self.h and self._rgba_cache is not None:
                 if self._rgba_cache[py, px, 3] > 60:
-                    return HTCAPTION if py < self._dip(50) else HTCLIENT
+                    return HTCAPTION if py < self._dip(46) else HTCLIENT
             return HTTRANSPARENT
 
         return user32.DefWindowProcW(hwnd, msg, wp, lp)

@@ -23,10 +23,13 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.catgardener.app.data.WeatherRepository
 import com.catgardener.app.model.AppConfig
 import com.catgardener.app.model.CatBreed
 import com.catgardener.app.model.ConfigStore
 import com.catgardener.app.model.ScreenEdge
+import com.catgardener.app.model.TimeMode
+import com.catgardener.app.model.WeatherMode
 import com.catgardener.app.overlay.CatOverlayService
 import com.catgardener.app.ui.GardenSandboxView
 import kotlin.math.roundToInt
@@ -40,10 +43,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gardenModeBtn: TextView
     private lateinit var pondModeBtn: TextView
     private lateinit var allEdgesBtn: TextView
+    private lateinit var weatherStatusText: TextView
+    private lateinit var refreshWeatherBtn: TextView
     private val breedButtons = HashMap<CatBreed, TextView>()
     private val fpsButtons = HashMap<Int, TextView>()
     private val edgeButtons = HashMap<ScreenEdge, TextView>()
+    private val timeButtons = HashMap<TimeMode, TextView>()
+    private val weatherButtons = HashMap<WeatherMode, TextView>()
     private var pendingAutoStartOverlay = false
+    private var askedLocationPerm = false
+
+    private val weatherListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) {
+            refreshAllControls()
+        }
+    }
 
     private val overlayPermLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -65,16 +79,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val locationPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        WeatherRepository.refresh(this, force = true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         cfg = ConfigStore.load(this)
         setContentView(buildContentView())
         sandbox.updateConfig(cfg, triggerBreedSwapIfChanged = false)
+        WeatherRepository.addListener(weatherListener)
+        if (cfg.weatherMode == WeatherMode.AUTO) {
+            WeatherRepository.maybePoll(this)
+        }
         refreshAllControls()
 
         if (cfg.overlayEnabled && Settings.canDrawOverlays(this) && !CatOverlayService.isRunning) {
             CatOverlayService.start(this)
         }
+    }
+
+    override fun onDestroy() {
+        WeatherRepository.removeListener(weatherListener)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -288,6 +317,84 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(12)
         })
 
+        // Time-of-Day & Live Weather Card
+        val envCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = paperCardBg()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val envHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        envHeader.addView(sectionTitle("时段光影与天气系统"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        refreshWeatherBtn = TextView(this).apply {
+            text = "🔄 请求天气"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { triggerLiveWeatherRequest() }
+        }
+        envHeader.addView(refreshWeatherBtn)
+        envCard.addView(envHeader)
+
+        weatherStatusText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(0xFF4B7D63.toInt())
+            setPadding(0, dp(3), 0, dp(8))
+        }
+        envCard.addView(weatherStatusText)
+
+        envCard.addView(sectionTitle("时段光影（读取时间 / 自选）").apply {
+            textSize = 12f
+            setPadding(0, 0, 0, dp(6))
+        })
+        val timeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (tm in TimeMode.entries) {
+            val tb = TextView(this).apply {
+                text = tm.zhName
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(7), dp(4), dp(7))
+                setOnClickListener { updateAndSave(cfg.copy(timeMode = tm)) }
+            }
+            timeButtons[tm] = tb
+            timeRow.addView(tb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        envCard.addView(timeRow)
+
+        envCard.addView(sectionTitle("天气效果（请求本地天气 / 自选）").apply {
+            textSize = 12f
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val weatherRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (wm in WeatherMode.entries) {
+            val wb = TextView(this).apply {
+                text = wm.zhName
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(7), dp(4), dp(7))
+                setOnClickListener {
+                    updateAndSave(cfg.copy(weatherMode = wm, snowEnabled = (wm == WeatherMode.SNOW)))
+                    if (wm == WeatherMode.AUTO) {
+                        WeatherRepository.maybePoll(this@MainActivity)
+                    }
+                }
+            }
+            weatherButtons[wm] = wb
+            weatherRow.addView(wb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        envCard.addView(weatherRow)
+        col.addView(envCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+        })
+
         // Toggles Card
         val togglesCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -300,9 +407,6 @@ class MainActivity : AppCompatActivity() {
         })
         togglesCard.addView(makeSwitch("闪灯圣诞树（含礼物盒）", cfg.christmasTree) {
             updateAndSave(cfg.copy(christmasTree = it))
-        })
-        togglesCard.addView(makeSwitch("冬日飘雪与边缘积雪", cfg.snowEnabled) {
-            updateAndSave(cfg.copy(snowEnabled = it))
         })
         togglesCard.addView(makeSwitch("显示边缘草坪 / 小池塘", cfg.showGarden) {
             updateAndSave(cfg.copy(showGarden = it))
@@ -438,7 +542,33 @@ class MainActivity : AppCompatActivity() {
             view.background = pillBg(sel)
             view.setTextColor(if (sel) Color.WHITE else 0xFF4A2E1E.toInt())
         }
+        for ((tm, view) in timeButtons) {
+            val sel = tm == cfg.timeMode
+            view.background = pillBg(sel)
+            view.setTextColor(if (sel) Color.WHITE else 0xFF4A2E1E.toInt())
+        }
+        for ((wm, view) in weatherButtons) {
+            val sel = wm == cfg.weatherMode
+            view.background = pillBg(sel)
+            view.setTextColor(if (sel) Color.WHITE else 0xFF4A2E1E.toInt())
+        }
+        val wSnap = WeatherRepository.snapshot
+        refreshWeatherBtn.text = if (wSnap.fetching) "⏳ 获取中..." else "🔄 请求天气"
+        refreshWeatherBtn.background = pillBg(wSnap.hasLive)
+        refreshWeatherBtn.setTextColor(if (wSnap.hasLive) Color.WHITE else 0xFF4A2E1E.toInt())
+        weatherStatusText.text = WeatherRepository.statusSummary(cfg.timeMode, cfg.weatherMode)
         updateOverlayUi()
+    }
+
+    private fun triggerLiveWeatherRequest() {
+        updateAndSave(cfg.copy(weatherMode = WeatherMode.AUTO, snowEnabled = false))
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasCoarse && !askedLocationPerm) {
+            askedLocationPerm = true
+            locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        } else {
+            WeatherRepository.refresh(this, force = true)
+        }
     }
 
     private fun updateOverlayUi() {

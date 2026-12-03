@@ -14,11 +14,14 @@ import android.view.View
 import android.view.ViewConfiguration
 import com.catgardener.app.assets.CatSpriteSet
 import com.catgardener.app.assets.PlantAndDecorAssets
+import com.catgardener.app.data.WeatherRepository
 import com.catgardener.app.engine.CatSimulation
 import com.catgardener.app.engine.GardenSimulation
 import com.catgardener.app.model.AppConfig
 import com.catgardener.app.model.CatActions
+import com.catgardener.app.model.EnvironmentResolver
 import com.catgardener.app.model.ScreenEdge
+import com.catgardener.app.model.WeatherMode
 import com.catgardener.app.render.GardenCanvasRenderer
 import java.util.EnumMap
 import kotlin.math.abs
@@ -61,6 +64,7 @@ class GardenSandboxView @JvmOverloads constructor(
         color = 0xFF5A4030.toInt()
         textSize = 11f * density
     }
+    private val catPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val winRect = RectF()
 
     private var sillY = 0f
@@ -220,6 +224,11 @@ class GardenSandboxView @JvmOverloads constructor(
             primaryGarden.updateGrassRipples(dt, stripW, density, catLx, catMoving)
         }
 
+        val phase = EnvironmentResolver.resolveTimePhase(cfg.timeMode)
+        val effWeather = WeatherRepository.resolveWeather(cfg.weatherMode)
+        if (cfg.weatherMode == WeatherMode.AUTO) {
+            WeatherRepository.maybePoll(context)
+        }
         val spoutDx = if (catSim.job == 8) (if (catSim.dir >= 0) fDx else -fDx) else wDx
         val spoutUp = if (catSim.job == 8) 0.25f * fertBmp.height else 0.28f * waterBmp.height
         primaryGarden.updateEffects(
@@ -231,8 +240,12 @@ class GardenSandboxView @JvmOverloads constructor(
                 val sIdx = (p.sp * 3 + p.stage).coerceIn(0, plantAssets.scaledPlants.lastIndex)
                 plantAssets.scaledPlants[sIdx].first.height
             },
-            snowEnabled = cfg.snowEnabled && cfg.showGarden,
-            W = stripW
+            snowEnabled = effWeather == com.catgardener.app.model.WeatherKind.SNOW && cfg.showGarden,
+            W = stripW,
+            weather = effWeather,
+            timePhase = phase,
+            pondMode = cfg.pondMode,
+            lawn = cfg.lawn
         )
 
         // Animate enabled peripheral mini edge strips in sandbox preview
@@ -269,25 +282,28 @@ class GardenSandboxView @JvmOverloads constructor(
         val modeTxt = if (cfg.pondMode) "小池塘预览 · 点击摸猫 / 拖拽会从边缘爬回" else "窗台预览 · 点击摸猫 / 拖拽会从边缘爬回"
         canvas.drawText(modeTxt, winLeft + 62f * density, sillY + 19f * density, textPaint)
 
+        val phase = EnvironmentResolver.resolveTimePhase(cfg.timeMode)
+        val effWeather = WeatherRepository.resolveWeather(cfg.weatherMode)
+
         // Draw miniature peripheral enabled edges inside sandbox to preview 4-edge layout cleanly!
         if (cfg.showGarden) {
             val sideThick = (gardenH * 0.45f).roundToInt()
             if (ScreenEdge.LEFT in cfg.enabledEdges) {
                 canvas.save()
                 GardenCanvasRenderer.applyEdgeTransform(canvas, ScreenEdge.LEFT, sideThick.toFloat(), height.toFloat())
-                GardenCanvasRenderer.drawStripScene(canvas, height, sideThick, density * 0.55f, cfg.lawn, false, cfg.snowEnabled, cfg.pondMode, edgeGardens[ScreenEdge.LEFT]!!, plantAssets, null, 0, -1)
+                GardenCanvasRenderer.drawStripScene(canvas, height, sideThick, density * 0.55f, cfg.lawn, false, effWeather == com.catgardener.app.model.WeatherKind.SNOW, cfg.pondMode, edgeGardens[ScreenEdge.LEFT]!!, plantAssets, null, 0, -1, phase, effWeather)
                 canvas.restore()
             }
             if (ScreenEdge.RIGHT in cfg.enabledEdges) {
                 canvas.save()
                 canvas.translate((width - sideThick).toFloat(), 0f)
                 GardenCanvasRenderer.applyEdgeTransform(canvas, ScreenEdge.RIGHT, sideThick.toFloat(), height.toFloat())
-                GardenCanvasRenderer.drawStripScene(canvas, height, sideThick, density * 0.55f, cfg.lawn, false, cfg.snowEnabled, cfg.pondMode, edgeGardens[ScreenEdge.RIGHT]!!, plantAssets, null, 0, -1)
+                GardenCanvasRenderer.drawStripScene(canvas, height, sideThick, density * 0.55f, cfg.lawn, false, effWeather == com.catgardener.app.model.WeatherKind.SNOW, cfg.pondMode, edgeGardens[ScreenEdge.RIGHT]!!, plantAssets, null, 0, -1, phase, effWeather)
                 canvas.restore()
             }
             if (ScreenEdge.TOP in cfg.enabledEdges) {
                 canvas.save()
-                GardenCanvasRenderer.drawStripScene(canvas, width, sideThick, density * 0.55f, cfg.lawn, false, cfg.snowEnabled, cfg.pondMode, edgeGardens[ScreenEdge.TOP]!!, plantAssets, null, 0, -1)
+                GardenCanvasRenderer.drawStripScene(canvas, width, sideThick, density * 0.55f, cfg.lawn, false, effWeather == com.catgardener.app.model.WeatherKind.SNOW, cfg.pondMode, edgeGardens[ScreenEdge.TOP]!!, plantAssets, null, 0, -1, phase, effWeather)
                 canvas.restore()
             }
         }
@@ -304,30 +320,33 @@ class GardenSandboxView @JvmOverloads constructor(
                 density = density,
                 lawn = cfg.lawn,
                 christmasTree = cfg.christmasTree,
-                snowEnabled = cfg.snowEnabled,
+                snowEnabled = effWeather == com.catgardener.app.model.WeatherKind.SNOW,
                 pondMode = cfg.pondMode,
                 garden = primaryGarden,
                 assets = plantAssets,
                 catLx = if (catOnSill) catSim.x - winLeft else null,
                 activeJob = catSim.job,
-                activeJobPlant = catSim.jobPlant
+                activeJobPlant = catSim.jobPlant,
+                timePhase = phase,
+                weather = effWeather
             )
             canvas.restore()
         }
 
+        catPaint.colorFilter = GardenCanvasRenderer.catColorFilter(phase, effWeather)
         val sSprites = swapSprites
         if (catSim.swapActive && sSprites != null) {
             val sb = sSprites.frame(catSim.swapState, catSim.swapFrame, catSim.swapDir < 0)
             val sx = catSim.swapX - sb.width * 0.5f
             val sy = sillY - sb.height
-            canvas.drawBitmap(sb, sx, sy, null)
+            canvas.drawBitmap(sb, sx, sy, catPaint)
             GardenCanvasRenderer.drawBubbleAbove(canvas, catSim.swapBubble?.let { plantAssets.scaledBubbles[it] }, catSim.swapX, sy, density)
         }
 
         val bmp = activeSprites.frame(catSim.state, catSim.frame, catSim.isFlipNeeded())
         val cx = catSim.x - bmp.width * 0.5f
         val cy = catSim.y - bmp.height
-        canvas.drawBitmap(bmp, cx, cy, null)
+        canvas.drawBitmap(bmp, cx, cy, catPaint)
         GardenCanvasRenderer.drawBubbleAbove(canvas, catSim.catBubble?.let { plantAssets.scaledBubbles[it] }, catSim.x, cy, density)
         GardenCanvasRenderer.drawHearts(canvas, catSim, density)
     }

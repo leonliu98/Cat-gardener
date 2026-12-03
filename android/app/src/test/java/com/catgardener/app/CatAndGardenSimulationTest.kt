@@ -4,7 +4,11 @@ import com.catgardener.app.engine.CatSimulation
 import com.catgardener.app.engine.GardenSimulation
 import com.catgardener.app.model.CatActions
 import com.catgardener.app.model.CatBreed
+import com.catgardener.app.model.EnvironmentResolver
 import com.catgardener.app.model.ScreenEdge
+import com.catgardener.app.model.TimeMode
+import com.catgardener.app.model.TimePhase
+import com.catgardener.app.model.WeatherKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -141,5 +145,37 @@ class CatAndGardenSimulationTest {
         }
         assertTrue(committed)
         assertFalse(sim.swapActive)
+    }
+
+    @Test
+    fun timeOfDayAndWeatherResolutionWithRainSimulation() {
+        assertEquals(TimePhase.DAWN, EnvironmentResolver.resolveTimePhase(TimeMode.AUTO, 6))
+        assertEquals(TimePhase.NOON, EnvironmentResolver.resolveTimePhase(TimeMode.AUTO, 13))
+        assertEquals(TimePhase.DUSK, EnvironmentResolver.resolveTimePhase(TimeMode.AUTO, 18))
+        assertEquals(TimePhase.NIGHT, EnvironmentResolver.resolveTimePhase(TimeMode.AUTO, 23))
+        assertEquals(TimePhase.NIGHT, EnvironmentResolver.resolveTimePhase(TimeMode.NIGHT, 12))
+
+        assertEquals(WeatherKind.SUNNY, EnvironmentResolver.parseWmoWeatherCode(0))
+        assertEquals(WeatherKind.RAIN, EnvironmentResolver.parseWmoWeatherCode(63))
+        assertEquals(WeatherKind.RAIN, EnvironmentResolver.parseWmoWeatherCode(95))
+        assertEquals(WeatherKind.SNOW, EnvironmentResolver.parseWmoWeatherCode(75))
+        assertEquals(WeatherKind.RAIN, EnvironmentResolver.parseWttrWeatherCode(296))
+        assertEquals(WeatherKind.SNOW, EnvironmentResolver.parseWttrWeatherCode(335))
+
+        val g = GardenSimulation(Random(7))
+        g.layoutPlants(900, 1, false, 1000L)
+        g.plants[0].water = 0.35f
+        g.ensurePondFish(900)
+        repeat(40) {
+            g.updateEffects(
+                dt = 0.04f, H = 96, density = 1f, job = 0, jobPlant = -1, catFrame = 0,
+                catLx = 200f, spoutDx = 0f, spoutUp = 0f, plantHeights = { 48 },
+                snowEnabled = false, W = 900, weather = WeatherKind.RAIN, timePhase = TimePhase.NIGHT,
+                pondMode = false, lawn = 0.85f
+            )
+        }
+        assertTrue(g.rainDrops.isNotEmpty())
+        assertTrue(g.fireflies.isNotEmpty())
+        assertTrue(g.plants[0].water > 0.35f)
     }
 }

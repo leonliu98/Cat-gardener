@@ -97,6 +97,8 @@ data class AppConfig(
     val showGarden: Boolean = true,
     val overlayEnabled: Boolean = false,
     val enabledEdges: Set<ScreenEdge> = setOf(ScreenEdge.BOTTOM),
+    val timeMode: TimeMode = TimeMode.AUTO,
+    val weatherMode: WeatherMode = WeatherMode.AUTO,
     val catDp: Int = 56,
     val plantDp: Int = 22,
     val lawn: Float = 0.85f,
@@ -119,15 +121,23 @@ object ConfigStore {
 
     fun load(context: Context): AppConfig {
         val sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val snowLegacy = sp.getBoolean("snow_enabled", true)
+        val weatherMode = if (sp.contains("weather_mode")) {
+            WeatherMode.fromId(sp.getString("weather_mode", WeatherMode.AUTO.id))
+        } else {
+            if (snowLegacy) WeatherMode.AUTO else WeatherMode.SUNNY
+        }
         return AppConfig(
             breed = CatBreed.fromId(sp.getString("breed", CatBreed.BLACK.id)),
             pondMode = sp.getBoolean("pond_mode", false),
             christmasOutfit = sp.getBoolean("christmas_outfit", false),
             christmasTree = sp.getBoolean("christmas_tree", true),
-            snowEnabled = sp.getBoolean("snow_enabled", true),
+            snowEnabled = snowLegacy,
             showGarden = sp.getBoolean("show_garden", true),
             overlayEnabled = sp.getBoolean("overlay_enabled", false),
             enabledEdges = ScreenEdge.parseSet(sp.getString("enabled_edges", ScreenEdge.BOTTOM.id)),
+            timeMode = TimeMode.fromId(sp.getString("time_mode", TimeMode.AUTO.id)),
+            weatherMode = weatherMode,
             catDp = sp.getInt("cat_dp", 56).coerceIn(36, 92),
             plantDp = sp.getInt("plant_dp", 22).coerceIn(14, 34),
             lawn = sp.getFloat("lawn", 0.85f).coerceIn(0f, 1f),
@@ -147,6 +157,8 @@ object ConfigStore {
             .putBoolean("show_garden", cfg.showGarden)
             .putBoolean("overlay_enabled", cfg.overlayEnabled)
             .putString("enabled_edges", ScreenEdge.serializeSet(cfg.enabledEdges))
+            .putString("time_mode", cfg.timeMode.id)
+            .putString("weather_mode", cfg.weatherMode.id)
             .putInt("cat_dp", cfg.catDp)
             .putInt("plant_dp", cfg.plantDp)
             .putFloat("lawn", cfg.lawn)

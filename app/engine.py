@@ -12,7 +12,12 @@ from .assets import (
     ACTION_DEFS, HAT_SPEC, PLANT_SPEC, Bitmap, CatSpriteSet, PlantAndDecorAssets, asset_path
 )
 from .config import (
-    AppConfig, BREED_LIST, CAT_MIN, CAT_MAX, PLANT_MIN, PLANT_MAX, FPS_OPTIONS, set_autostart
+    AppConfig, BREED_LIST, CAT_MIN, CAT_MAX, PLANT_MIN, PLANT_MAX, FPS_OPTIONS,
+    TIME_MODES, WEATHER_MODES, set_autostart,
+)
+from .environment import (
+    LiveWeatherClient, TIME_LABELS, WEATHER_LABELS,
+    resolve_time_phase, tint_cat_rgba_copy,
 )
 from .garden import GardenManager
 from .panel import SettingsPanel
@@ -97,6 +102,10 @@ class WindowGardenerEngine:
 
         self.decor_assets = PlantAndDecorAssets()
         self.garden_mgr = GardenManager(self.decor_assets)
+        self.weather_client = LiveWeatherClient()
+        self._last_env_sig = None
+        if self.cfg.weather_mode == "auto":
+            self.weather_client.maybe_poll()
         self.sprites: CatSpriteSet | None = None
 
         self.screen_dc = user32.GetDC(None)
@@ -263,6 +272,17 @@ class WindowGardenerEngine:
                 self.cfg.plant_mul = m
                 self.apply_scales(rebuild_cats=False, rebuild_plants=True)
 
+    def _current_env(self) -> tuple[str, str]:
+        phase = resolve_time_phase(self.cfg.time_mode)
+        weather = self.weather_client.resolve_weather(self.cfg.weather_mode, self.cfg.snow_enabled)
+        return phase, weather
+
+    def _tinted_cat_bytes(self, bmp: Bitmap) -> bytes:
+        phase, weather = self._current_env()
+        if phase == "noon" and weather != "rain":
+            return bmp.bgra_bytes
+        return Bitmap(tint_cat_rgba_copy(bmp.rgba, phase, weather)).bgra_bytes
+
     def toggle_option(self, key: str):
         if key == "outfit":
             self.cfg.christmas_outfit = not self.cfg.christmas_outfit
@@ -271,10 +291,25 @@ class WindowGardenerEngine:
             self.cfg.christmas_tree = not self.cfg.christmas_tree
         elif key == "snow":
             self.cfg.snow_enabled = not self.cfg.snow_enabled
+            self.cfg.weather_mode = "snow" if self.cfg.snow_enabled else "sunny"
         elif key == "autostart":
             target = not self.cfg.autostart
             if set_autostart(target):
                 self.cfg.autostart = target
+        elif key == "weather:refresh":
+            self.cfg.weather_mode = "auto"
+            self.weather_client.request_refresh(force=True)
+        elif key.startswith("time:"):
+            tm = key.split(":", 1)[1]
+            if tm in TIME_MODES:
+                self.cfg.time_mode = tm
+        elif key.startswith("weather:"):
+            wm = key.split(":", 1)[1]
+            if wm in WEATHER_MODES:
+                self.cfg.weather_mode = wm
+                self.cfg.snow_enabled = (wm == "snow")
+                if wm == "auto":
+                    self.weather_client.maybe_poll()
         elif key in ("pond", "scene:pond", "scene:garden"):
             new_pond = (not self.cfg.pond_mode) if key == "pond" else (key == "scene:pond")
             if new_pond != self.cfg.pond_mode:
@@ -515,7 +550,7 @@ class WindowGardenerEngine:
                 sx += ox
                 sy += oy
             user32.ShowWindow(self.hwnd_sprite, SW_SHOWNOACTIVATE)
-            self.cat_surf.push_bytes(self.hwnd_sprite, sx, sy, old_bmp.w, old_bmp.h, old_bmp.bgra_bytes)
+            self.cat_surf.push_bytes(self.hwnd_sprite, sx, sy, old_bmp.w, old_bmp.h, self._tinted_cat_bytes(old_bmp))
         else:
             user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
 
@@ -560,7 +595,7 @@ class WindowGardenerEngine:
                 nx += ox
                 ny += oy
             user32.ShowWindow(self.hwnd_swap, SW_SHOWNOACTIVATE)
-            self.swap_surf.push_bytes(self.hwnd_swap, nx, ny, nbmp.w, nbmp.h, nbmp.bgra_bytes)
+            self.swap_surf.push_bytes(self.hwnd_swap, nx, ny, nbmp.w, nbmp.h, self._tinted_cat_bytes(nbmp))
 
     # ---- Window Discovery & Geometry ----
     def _is_our_window(self, hwnd) -> bool:
@@ -1010,7 +1045,8 @@ class WindowGardenerEngine:
             self._hide_garden()
             return
 
-        xmas_mode = self.cfg.christmas_tree or self.cfg.snow_enabled or self.cfg.christmas_outfit
+        eff_phase, eff_weather = self._current_env()
+        xmas_mode = self.cfg.christmas_tree or (eff_weather == "snow") or self.cfg.christmas_outfit
         g = self.garden_mgr.ensure_garden(gw, self.now(), xmas_mode, lambda h: bool(user32.IsWindow(h)))
         w_dip = int((r.right - r.left) * 96 / self.dpi)
         if g.width_dip == 0 or self.force_layout or abs(g.width_dip - w_dip) > 80:
@@ -1054,6 +1090,7 @@ class WindowGardenerEngine:
             self.job, self.job_plant, self.frame, self.x, sdx, sup,
             cat_on_sill=cat_on_sill, cat_moving=cat_moving,
             pond_mode=self.cfg.pond_mode,
+            time_phase=eff_phase, weather=eff_weather,
         )
         if crop_top > 0:
             bgra_bytes = bgra_bytes[crop_top * W * 4:]
@@ -1111,6 +1148,15 @@ class WindowGardenerEngine:
             user32.ShowWindow(self.hwnd_swap, SW_HIDE)
             self._hide_garden()
             return
+
+        if self.cfg.weather_mode == "auto":
+            self.weather_client.maybe_poll()
+        if self.panel and self.panel.open_flag:
+            snap = self.weather_client.snapshot()
+            env_sig = (snap["fetching"], snap["has_live"], snap["weather"], resolve_time_phase(self.cfg.time_mode), self.cfg.time_mode, self.cfg.weather_mode)
+            if env_sig != self._last_env_sig:
+                self._last_env_sig = env_sig
+                self.panel._push()
 
         # Target window polling
         if not self.swap_active and now - self.last_target_check > 150 and now >= self.target_hold_until and not self.walk_home and not self.climb_up:
@@ -1656,7 +1702,7 @@ class WindowGardenerEngine:
         off_x, off_y = 0, 0
         if self.xf_t < 1.0 and self.xf_prev is not None:
             bmp, off_x, off_y = _crossfade_bitmaps(self.xf_prev, bmp, self.xf_t)
-        self.cat_surf.push_bytes(self.hwnd_sprite, sx + off_x, sy + off_y, bmp.w, bmp.h, bmp.bgra_bytes)
+        self.cat_surf.push_bytes(self.hwnd_sprite, sx + off_x, sy + off_y, bmp.w, bmp.h, self._tinted_cat_bytes(bmp))
 
     # ---- Tray & Window Procedures ----
     def _add_tray_icon(self):
@@ -1699,16 +1745,29 @@ class WindowGardenerEngine:
         for idx, fps_val in enumerate(FPS_OPTIONS):
             user32.AppendMenuW(fps_sub, MF_STRING | (MF_CHECKED if self.cfg.fps == fps_val else 0), 30 + idx, f"{fps_val} FPS")
 
+        time_sub = user32.CreatePopupMenu()
+        for idx, tm in enumerate(TIME_MODES):
+            t_lbl = "自动(跟随电脑时间)" if tm == "auto" else TIME_LABELS[tm]
+            user32.AppendMenuW(time_sub, MF_STRING | (MF_CHECKED if self.cfg.time_mode == tm else 0), 40 + idx, t_lbl)
+
+        weather_sub = user32.CreatePopupMenu()
+        for idx, wm in enumerate(WEATHER_MODES):
+            w_lbl = "自动(请求实时天气)" if wm == "auto" else WEATHER_LABELS[wm]
+            user32.AppendMenuW(weather_sub, MF_STRING | (MF_CHECKED if self.cfg.weather_mode == wm else 0), 50 + idx, w_lbl)
+        user32.AppendMenuW(weather_sub, MF_SEPARATOR, 0, None)
+        user32.AppendMenuW(weather_sub, MF_STRING, 59, "立即刷新本地天气")
+
         user32.AppendMenuW(menu, MF_STRING, 1, "恢复" if self.paused else "暂停")
         user32.AppendMenuW(menu, MF_STRING, 2, "打开设置面板...")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_POPUP, breeds_sub, "切换小猫（互哈换猫）")
         user32.AppendMenuW(menu, MF_POPUP, dens_sub, "植物密度")
         user32.AppendMenuW(menu, MF_POPUP, fps_sub, "刷新帧率")
+        user32.AppendMenuW(menu, MF_POPUP, time_sub, "时段光影（清晨/中午/黄昏/晚上）")
+        user32.AppendMenuW(menu, MF_POPUP, weather_sub, "天气效果（晴天/雨天/下雪）")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.christmas_outfit else 0), 10, "小猫圣诞装扮")
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.christmas_tree else 0), 11, "圣诞树彩蛋")
-        user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.snow_enabled else 0), 12, "窗台飘雪")
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.pond_mode else 0), 14, "鱼儿小池塘（抓鱼戏水）")
         user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if self.cfg.autostart else 0), 13, "开机自启动")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
@@ -1730,8 +1789,6 @@ class WindowGardenerEngine:
             self.toggle_option("outfit")
         elif cmd == 11:
             self.toggle_option("tree")
-        elif cmd == 12:
-            self.toggle_option("snow")
         elif cmd == 13:
             self.toggle_option("autostart")
         elif cmd == 14:
@@ -1744,6 +1801,18 @@ class WindowGardenerEngine:
             self.cfg.save()
         elif 30 <= cmd < 30 + len(FPS_OPTIONS):
             self.set_fps(FPS_OPTIONS[cmd - 30])
+            if self.panel and self.panel.open_flag:
+                self.panel._push()
+        elif 40 <= cmd < 40 + len(TIME_MODES):
+            self.toggle_option(f"time:{TIME_MODES[cmd - 40]}")
+            if self.panel and self.panel.open_flag:
+                self.panel._push()
+        elif 50 <= cmd < 50 + len(WEATHER_MODES):
+            self.toggle_option(f"weather:{WEATHER_MODES[cmd - 50]}")
+            if self.panel and self.panel.open_flag:
+                self.panel._push()
+        elif cmd == 59:
+            self.toggle_option("weather:refresh")
             if self.panel and self.panel.open_flag:
                 self.panel._push()
         elif 100 <= cmd < 100 + len(BREED_LIST):

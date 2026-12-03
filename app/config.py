@@ -37,6 +37,8 @@ PLANT_NAMES = [
 CAT_MIN, CAT_MAX = 0.85, 2.10
 PLANT_MIN, PLANT_MAX = 0.70, 1.70
 FPS_OPTIONS = (30, 45, 60, 120)
+TIME_MODES = ("auto", "dawn", "noon", "dusk", "night")
+WEATHER_MODES = ("auto", "sunny", "rain", "snow")
 
 
 def get_app_data_dir() -> str:
@@ -99,6 +101,8 @@ class AppConfig:
     christmas_tree: bool = True
     snow_enabled: bool = True
     pond_mode: bool = False
+    time_mode: str = "auto"
+    weather_mode: str = "auto"
     autostart: bool = False
     fps: int = 60
 
@@ -131,6 +135,13 @@ class AppConfig:
             self.christmas_tree = cp.getint("pet", "christmas_tree", fallback=1) != 0
             self.snow_enabled = cp.getint("pet", "snow_enabled", fallback=1) != 0
             self.pond_mode = cp.getint("pet", "pond_mode", fallback=0) != 0
+            tm = cp.get("pet", "time_mode", fallback="auto").strip().lower()
+            self.time_mode = tm if tm in TIME_MODES else "auto"
+            if cp.has_option("pet", "weather_mode"):
+                wm = cp.get("pet", "weather_mode", fallback="auto").strip().lower()
+                self.weather_mode = wm if wm in WEATHER_MODES else "auto"
+            else:
+                self.weather_mode = "auto" if self.snow_enabled else "sunny"
 
         if cp.has_section("display"):
             fps_val = cp.getint("display", "fps", fallback=60)
@@ -153,6 +164,8 @@ class AppConfig:
             "christmas_tree": "1" if self.christmas_tree else "0",
             "snow_enabled": "1" if self.snow_enabled else "0",
             "pond_mode": "1" if self.pond_mode else "0",
+            "time_mode": self.time_mode,
+            "weather_mode": self.weather_mode,
         }
         cp["display"] = {
             "fps": str(self.fps),

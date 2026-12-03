@@ -1,6 +1,8 @@
 package com.catgardener.app.engine
 
 import com.catgardener.app.model.CatActions
+import com.catgardener.app.model.TimePhase
+import com.catgardener.app.model.WeatherKind
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -59,6 +61,24 @@ data class SnowFlake(
     var settled: Float = 0f
 )
 
+data class RainDrop(
+    var x: Float,
+    var y: Float,
+    val vx: Float,
+    val vy: Float,
+    val length: Float,
+    var splashY: Float
+)
+
+data class Firefly(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    val phase: Float,
+    val radius: Float
+)
+
 data class GrassTuft(
     val bx: Float,
     val byBase: Float,
@@ -106,10 +126,13 @@ class GardenSimulation(private val rng: Random = Random.Default) {
     val particles = ArrayList<GardenParticle>()
     val harvestDrops = ArrayList<HarvestDrop>()
     val flakes = ArrayList<SnowFlake>()
+    val rainDrops = ArrayList<RainDrop>()
+    val fireflies = ArrayList<Firefly>()
     val tufts = ArrayList<GrassTuft>()
 
     var swayTime = 0f
     var snowTime = 0f
+    var weatherTime = 0f
     var treeTime = 0f
     var graceUntilMs = 0L
     var stripWidthPx = 0
@@ -557,12 +580,21 @@ class GardenSimulation(private val rng: Random = Random.Default) {
         spoutUp: Float,
         plantHeights: (Int) -> Int,
         snowEnabled: Boolean,
-        W: Int
+        W: Int,
+        weather: WeatherKind = if (snowEnabled) WeatherKind.SNOW else WeatherKind.SUNNY,
+        timePhase: TimePhase = TimePhase.NOON,
+        pondMode: Boolean = false,
+        lawn: Float = 0.85f
     ) {
         swayTime += dt
         treeTime += dt
+        weatherTime += dt
         val bottomInset = max(2f, 2f * density)
         val floorY = H - bottomInset
+        val effectiveRain = weather == WeatherKind.RAIN
+        if (effectiveRain && !pondMode) {
+            for (p in plants) p.water = min(1f, p.water + 0.016f * dt)
+        }
 
         // 1) Pouring droplets (job 2) or fertilizer granules (job 8)
         if (job == 2 && jobPlant in plants.indices && catFrame in 2..4) {
@@ -697,8 +729,9 @@ class GardenSimulation(private val rng: Random = Random.Default) {
             if (d.life <= 0f) dIter.remove()
         }
 
-        // 3) Snowflakes
-        if (!snowEnabled || W <= 0) {
+        // 3) Snowflakes, Raindrops & Night Fireflies
+        val showSnow = (weather == WeatherKind.SNOW)
+        if (!showSnow || W <= 0) {
             flakes.clear()
         } else {
             snowTime += dt
@@ -735,6 +768,79 @@ class GardenSimulation(private val rng: Random = Random.Default) {
                         f.settled = 0.5f + rng.nextFloat() * 0.8f
                     }
                 }
+            }
+        }
+
+        // 4) Slanted Raindrops + Pond Ripples / Splashes
+        if (!effectiveRain || W <= 0) {
+            rainDrops.clear()
+        } else {
+            val targetR = (W / (18f * density)).toInt().coerceIn(16, 60)
+            val pondH = max(18f * density, (24f + 10f * lawn) * density)
+            val waterTop = max(6f, floorY - pondH + 6f * density)
+            while (rainDrops.size < targetR) {
+                val sy = if (pondMode) waterTop + rng.nextFloat() * max(4f, floorY - waterTop) else floorY
+                rainDrops.add(
+                    RainDrop(
+                        x = 4f * density + rng.nextFloat() * max(12f * density, W - 8f * density),
+                        y = -24f * density + rng.nextFloat() * max(12f, floorY + 20f * density),
+                        vx = -36f * density,
+                        vy = (220f + rng.nextFloat() * 90f) * density,
+                        length = (7f + rng.nextFloat() * 5f) * density,
+                        splashY = sy
+                    )
+                )
+            }
+            if (rainDrops.size > targetR) {
+                while (rainDrops.size > targetR) rainDrops.removeAt(rainDrops.lastIndex)
+            }
+            for (d in rainDrops) {
+                d.x += d.vx * dt
+                d.y += d.vy * dt
+                if (d.y >= d.splashY || d.x < 0f || d.x > W) {
+                    if (d.y >= d.splashY && d.x in 8f * density..(W - 8f * density)) {
+                        if (pondMode && ripples.size < 20 && rng.nextFloat() < 0.28f) {
+                            val maxR = (6f + rng.nextFloat() * 5f) * density
+                            ripples.add(PondRipple(d.x, d.splashY, 1.8f * density, maxR, 0.45f, 0.45f))
+                        }
+                        if (particles.size < 90 && rng.nextFloat() < 0.20f) {
+                            spawnSplash(d.x, d.splashY - 1.5f * density, density, 1)
+                        }
+                    }
+                    d.x = 6f * density + rng.nextFloat() * max(12f * density, W + 12f * density)
+                    d.y = -(4f + rng.nextFloat() * 22f) * density
+                    d.splashY = if (pondMode) waterTop + rng.nextFloat() * max(4f, floorY - waterTop) else floorY
+                }
+            }
+        }
+
+        // 5) Night Fireflies
+        if (timePhase != TimePhase.NIGHT || W <= 0) {
+            fireflies.clear()
+        } else {
+            val targetF = (W / (90f * density)).toInt().coerceIn(4, 14)
+            while (fireflies.size < targetF) {
+                fireflies.add(
+                    Firefly(
+                        x = 12f * density + rng.nextFloat() * max(16f * density, W - 24f * density),
+                        y = H * 0.25f + rng.nextFloat() * max(8f, H * 0.65f),
+                        vx = (rng.nextFloat() - 0.5f) * 20f * density,
+                        vy = (rng.nextFloat() - 0.5f) * 12f * density,
+                        phase = rng.nextFloat() * (2f * PI.toFloat()),
+                        radius = (1.6f + rng.nextFloat() * 0.8f) * density
+                    )
+                )
+            }
+            if (fireflies.size > targetF) {
+                while (fireflies.size > targetF) fireflies.removeAt(fireflies.lastIndex)
+            }
+            for (ff in fireflies) {
+                ff.x += (ff.vx + sin(weatherTime * 1.4f + ff.phase) * 5f * density) * dt
+                ff.y += (ff.vy + cos(weatherTime * 1.9f + ff.phase * 1.3f) * 4f * density) * dt
+                if (ff.x < 10f * density) { ff.x = 10f * density; ff.vx = abs(ff.vx) }
+                if (ff.x > W - 10f * density) { ff.x = W - 10f * density; ff.vx = -abs(ff.vx) }
+                if (ff.y < H * 0.20f) { ff.y = H * 0.20f; ff.vy = abs(ff.vy) }
+                if (ff.y > H - 8f * density) { ff.y = H - 8f * density; ff.vy = -abs(ff.vy) }
             }
         }
     }

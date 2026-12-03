@@ -2,6 +2,9 @@ package com.catgardener.app.render
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -11,7 +14,10 @@ import android.graphics.RectF
 import com.catgardener.app.assets.PlantAndDecorAssets
 import com.catgardener.app.engine.CatSimulation
 import com.catgardener.app.engine.GardenSimulation
+import com.catgardener.app.model.EnvironmentResolver
 import com.catgardener.app.model.ScreenEdge
+import com.catgardener.app.model.TimePhase
+import com.catgardener.app.model.WeatherKind
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -51,6 +57,50 @@ object GardenCanvasRenderer {
     private val tempRect = RectF()
     private val tailPath = Path()
 
+    private var cachedSceneKey = ""
+    private var cachedSceneFilter: ColorFilter? = null
+    private var cachedCatKey = ""
+    private var cachedCatFilter: ColorFilter? = null
+
+    fun envColorFilter(phase: TimePhase, weather: WeatherKind): ColorFilter? {
+        if (phase == TimePhase.NOON && weather == WeatherKind.SUNNY) return null
+        val key = "${phase.id}|${weather.id}"
+        if (key != cachedSceneKey) {
+            cachedSceneKey = key
+            val m = EnvironmentResolver.sceneMultipliers(phase, weather)
+            val offR = when (phase) { TimePhase.DAWN -> 4f; TimePhase.DUSK -> 8f; else -> 0f }
+            val offG = if (phase == TimePhase.DUSK) 2f else 0f
+            val offB = when (phase) { TimePhase.DAWN -> 6f; TimePhase.NIGHT -> 7f; else -> 0f }
+            val cm = ColorMatrix(floatArrayOf(
+                m[0], 0f, 0f, 0f, offR,
+                0f, m[1], 0f, 0f, offG,
+                0f, 0f, m[2], 0f, offB,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            cachedSceneFilter = ColorMatrixColorFilter(cm)
+        }
+        return cachedSceneFilter
+    }
+
+    fun catColorFilter(phase: TimePhase, weather: WeatherKind): ColorFilter? {
+        if (phase == TimePhase.NOON && weather != WeatherKind.RAIN) return null
+        val key = "${phase.id}|${weather.id}"
+        if (key != cachedCatKey) {
+            cachedCatKey = key
+            val m = EnvironmentResolver.catMultipliers(phase, weather)
+            val offR = if (phase == TimePhase.DUSK) 4f else 0f
+            val offB = if (phase == TimePhase.NIGHT) 5f else 0f
+            val cm = ColorMatrix(floatArrayOf(
+                m[0], 0f, 0f, 0f, offR,
+                0f, m[1], 0f, 0f, 0f,
+                0f, 0f, m[2], 0f, offB,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            cachedCatFilter = ColorMatrixColorFilter(cm)
+        }
+        return cachedCatFilter
+    }
+
     fun applyEdgeTransform(canvas: Canvas, edge: ScreenEdge, viewW: Float, viewH: Float) {
         when (edge) {
             ScreenEdge.BOTTOM, ScreenEdge.TOP -> Unit
@@ -78,12 +128,14 @@ object GardenCanvasRenderer {
         assets: PlantAndDecorAssets,
         catLx: Float?,
         activeJob: Int,
-        activeJobPlant: Int
+        activeJobPlant: Int,
+        timePhase: TimePhase = TimePhase.NOON,
+        weather: WeatherKind = if (snowEnabled) WeatherKind.SNOW else WeatherKind.SUNNY
     ) {
         if (pondMode) {
-            drawPondStrip(canvas, W, H, density, lawn, christmasTree, snowEnabled, garden, assets)
+            drawPondStrip(canvas, W, H, density, lawn, christmasTree, snowEnabled, garden, assets, timePhase, weather)
         } else {
-            drawGardenStrip(canvas, W, H, density, lawn, christmasTree, snowEnabled, garden, assets, catLx, activeJob, activeJobPlant)
+            drawGardenStrip(canvas, W, H, density, lawn, christmasTree, snowEnabled, garden, assets, catLx, activeJob, activeJobPlant, timePhase, weather)
         }
     }
 
@@ -96,15 +148,19 @@ object GardenCanvasRenderer {
         christmasTree: Boolean,
         snowEnabled: Boolean,
         garden: GardenSimulation,
-        assets: PlantAndDecorAssets
+        assets: PlantAndDecorAssets,
+        timePhase: TimePhase = TimePhase.NOON,
+        weather: WeatherKind = if (snowEnabled) WeatherKind.SNOW else WeatherKind.SUNNY
     ) {
         if (W <= 0 || H <= 0) return
         val bottomInset = max(2f, 2f * density)
         val floorY = H - bottomInset
         val pondH = max(18f * density, (24f + 10f * lawn) * density)
         val yTop = max(4f, floorY - pondH)
+        val snowActive = weather == WeatherKind.SNOW
+        val cf = envColorFilter(timePhase, weather)
 
-        // 1) Pure sunlit pond water wave + cat wading wake perturbation (no green top border!)
+        // 1) Sky-phase Pond Water Wave + Cat Wading Wake Perturbation (NO green top stripe)
         capPath.reset()
         capPath.moveTo(0f, yTop)
         val hasWake = garden.pondWakeStrength > 0.02f && garden.pondWakeX in 0f..W.toFloat()
@@ -124,12 +180,26 @@ object GardenCanvasRenderer {
         capPath.lineTo(W.toFloat(), H.toFloat())
         capPath.lineTo(0f, H.toFloat())
         capPath.close()
-        moundPaint.color = if (snowEnabled) 0xCC70BCDE.toInt() else 0xCC62C8D6.toInt()
+        moundPaint.colorFilter = cf
+        moundPaint.color = when {
+            snowActive -> 0xCC70BCDE.toInt()
+            timePhase == TimePhase.DUSK -> 0xCC8AB2D4.toInt()
+            timePhase == TimePhase.DAWN -> 0xCC70CAE2.toInt()
+            timePhase == TimePhase.NIGHT -> 0xCC4C98DA.toInt()
+            else -> 0xCC62C8D6.toInt()
+        }
         moundPaint.alpha = 218
         canvas.drawPath(capPath, moundPaint)
+        moundPaint.colorFilter = null
 
-        // Sparkling translucent sunlit meniscus crest right at top surface
-        crestPaint.color = 0xFFE2FAFF.toInt()
+        // Sparkling translucent meniscus crest right at water's top surface
+        crestPaint.colorFilter = cf
+        crestPaint.color = when (timePhase) {
+            TimePhase.DUSK -> 0xFFF8E0BA.toInt()
+            TimePhase.DAWN -> 0xFFF6E8EC.toInt()
+            TimePhase.NIGHT -> 0xFFD8ECFF.toInt()
+            TimePhase.NOON -> 0xFFE2FAFF.toInt()
+        }
         crestPaint.strokeWidth = max(1.6f, 2.0f * density)
         val crestPath = Path()
         x = 6f * density
@@ -151,6 +221,7 @@ object GardenCanvasRenderer {
             x += 8f
         }
         canvas.drawPath(crestPath, crestPaint)
+        crestPaint.colorFilter = null
 
         // 2) Expanding double-ring surface wake ripples (under floating pads)
         ripplePaint.strokeWidth = max(1.2f, 1.4f * density)
@@ -167,6 +238,9 @@ object GardenCanvasRenderer {
         }
 
         // 3) Procedural spine-wave swimming fish with continuous smooth U-turn projection (no jump!)
+        particlePaint.colorFilter = cf
+        outlinePaint.colorFilter = cf
+        moundPaint.colorFilter = cf
         val bodyColors = intArrayOf(0xFFF67234.toInt(), 0xFF4AAEE8.toInt(), 0xFFF8D044.toInt(), 0xFFF8F4EE.toInt())
         val finColors = intArrayOf(0xFFFCC64E.toInt(), 0xFFB0EAFF.toInt(), 0xFFFFF4B0.toInt(), 0xFFEA423A.toInt())
         val profS = floatArrayOf(0.60f, 0.42f, 0.16f, -0.12f, -0.40f, -0.62f, -0.76f)
@@ -296,9 +370,12 @@ object GardenCanvasRenderer {
             }
         }
         outlinePaint.color = 0xFF4A2E1E.toInt()
+        particlePaint.colorFilter = null
+        outlinePaint.colorFilter = null
+        moundPaint.colorFilter = null
 
-        // 5) Christmas tree, snow & splash droplets
-        drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets)
+        // 5) Christmas tree, night fireflies, weather & splash droplets
+        drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets, timePhase, weather)
     }
 
     fun drawGardenStrip(
@@ -313,14 +390,18 @@ object GardenCanvasRenderer {
         assets: PlantAndDecorAssets,
         catLx: Float?,
         activeJob: Int,
-        activeJobPlant: Int
+        activeJobPlant: Int,
+        timePhase: TimePhase = TimePhase.NOON,
+        weather: WeatherKind = if (snowEnabled) WeatherKind.SNOW else WeatherKind.SUNNY
     ) {
         if (W <= 0 || H <= 0) return
         val bottomInset = max(2f, 2f * density)
         val floorY = H - bottomInset
+        val snowActive = weather == WeatherKind.SNOW
+        val cf = envColorFilter(timePhase, weather)
 
         // 1) Rich earthen moss mound strip along base
-        garden.rebuildGrassGeometry(W, H, density, lawn, snowEnabled)
+        garden.rebuildGrassGeometry(W, H, density, lawn, snowActive)
         if (garden.moundTopY.size == W) {
             moundPath.reset()
             moundPath.moveTo(0f, H.toFloat())
@@ -333,7 +414,8 @@ object GardenCanvasRenderer {
             moundPath.lineTo(W.toFloat(), H.toFloat())
             moundPath.close()
 
-            moundPaint.color = if (snowEnabled) 0xFF487846.toInt() else 0xFF4E8640.toInt()
+            moundPaint.colorFilter = cf
+            moundPaint.color = if (snowActive) 0xFF487846.toInt() else 0xFF4E8640.toInt()
             moundPaint.alpha = 255
             canvas.drawPath(moundPath, moundPaint)
 
@@ -352,14 +434,16 @@ object GardenCanvasRenderer {
                 x -= 4
             }
             capPath.close()
-            moundPaint.color = if (snowEnabled) 0xFFF2F6FA.toInt() else 0xFF7CB458.toInt()
+            moundPaint.color = if (snowActive) 0xFFF2F6FA.toInt() else 0xFF7CB458.toInt()
             canvas.drawPath(capPath, moundPaint)
+            moundPaint.colorFilter = null
         }
 
         // 2) Tall crushable grass blades reacting to cat footsteps!
         val nBins = garden.crushTrail.size.coerceAtLeast(1)
         val partRad = 26f * density
         grassPaint.strokeWidth = max(1.1f, 1.35f * density)
+        grassPaint.colorFilter = cf
         for (tuft in garden.tufts) {
             val bin = (tuft.bx / 3f).toInt().coerceIn(0, nBins - 1)
             val rip = garden.rippleDisp[bin]
@@ -396,8 +480,10 @@ object GardenCanvasRenderer {
             canvas.drawLine(tuft.bx, tuft.byBase, midX, midY, grassPaint)
             canvas.drawLine(midX, midY, tipX, tipY, grassPaint)
         }
+        grassPaint.colorFilter = null
 
         // 3) Plants / wheat / fruit trees
+        bmpPaint.colorFilter = cf
         val plantsList = assets.scaledPlants
         for (i in garden.plants.indices) {
             val p = garden.plants[i]
@@ -417,7 +503,7 @@ object GardenCanvasRenderer {
             matrix.postTranslate(cx, floorY + p.yJit)
 
             val shimmer = max(
-                p.wet * 0.45f,
+                max(p.wet * 0.45f, if (weather == WeatherKind.RAIN) 0.14f else 0f),
                 if (p.fert > 0f) 0.14f + 0.08f * sin(garden.swayTime * 4f + phase) else 0f
             )
             if (shimmer > 0.05f) {
@@ -430,9 +516,10 @@ object GardenCanvasRenderer {
                 canvas.drawBitmap(bmp, matrix, bmpPaint)
             }
         }
+        bmpPaint.colorFilter = null
 
-        // 4) Christmas Tree, Snow, Water/Fert Particles, & Harvest Fruits
-        drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets)
+        // 4) Christmas Tree, Fireflies, Rain/Snow Weather, Water/Fert Particles, & Harvest Fruits
+        drawChristmasSnowAndParticles(canvas, W, H, floorY, density, christmasTree, snowEnabled, garden, assets, timePhase, weather)
 
         outlinePaint.strokeWidth = max(1f, 1.2f * density)
         for (d in garden.harvestDrops) {
@@ -457,17 +544,35 @@ object GardenCanvasRenderer {
         christmasTree: Boolean,
         snowEnabled: Boolean,
         garden: GardenSimulation,
-        assets: PlantAndDecorAssets
+        assets: PlantAndDecorAssets,
+        timePhase: TimePhase = TimePhase.NOON,
+        weather: WeatherKind = if (snowEnabled) WeatherKind.SNOW else WeatherKind.SUNNY
     ) {
         if (christmasTree && assets.scaledTree.isNotEmpty()) {
+            bmpPaint.colorFilter = envColorFilter(timePhase, weather)
             val tf = ((garden.treeTime * 2.2f).toInt()) % assets.scaledTree.size
             val treeBmp = assets.scaledTree[tf]
             val tx = max(garden.leftPadPx, W - treeBmp.width - 14f * density)
             val ty = floorY - treeBmp.height + 2f * density
             canvas.drawBitmap(treeBmp, tx, ty, bmpPaint)
+            bmpPaint.colorFilter = null
         }
 
-        if (snowEnabled) {
+        if (timePhase == TimePhase.NIGHT) {
+            for (ff in garden.fireflies) {
+                val glow = 0.45f + 0.55f * max(0f, sin(garden.weatherTime * 3.1f + ff.phase))
+                val aCore = (235f * glow).toInt()
+                if (aCore <= 18) continue
+                particlePaint.color = 0xFFE1F287.toInt()
+                particlePaint.alpha = (aCore * 0.36f).toInt()
+                canvas.drawCircle(ff.x, ff.y, ff.radius * 1.9f, particlePaint)
+                particlePaint.color = 0xFFFFF8A8.toInt()
+                particlePaint.alpha = aCore
+                canvas.drawCircle(ff.x, ff.y, ff.radius, particlePaint)
+            }
+        }
+
+        if (weather == WeatherKind.SNOW) {
             for (f in garden.flakes) {
                 val a = if (f.settled <= 0f) 230 else (230f * (f.settled / 0.5f).coerceIn(0f, 1f)).toInt()
                 if (a <= 6) continue
@@ -478,6 +583,19 @@ object GardenCanvasRenderer {
                 particlePaint.alpha = a
                 canvas.drawCircle(f.x, f.y, f.radius, particlePaint)
             }
+        }
+
+        if (weather == WeatherKind.RAIN) {
+            crestPaint.strokeWidth = max(1.1f, 1.35f * density)
+            crestPaint.color = 0xFFB8E6FC.toInt()
+            crestPaint.alpha = 185
+            for (d in garden.rainDrops) {
+                val invLen = if (d.vy > 1f) d.length / d.vy else 0f
+                val tx = d.x - d.vx * invLen
+                val ty = d.y - d.length
+                canvas.drawLine(d.x, d.y, tx, ty, crestPaint)
+            }
+            crestPaint.alpha = 255
         }
 
         for (b in garden.particles) {

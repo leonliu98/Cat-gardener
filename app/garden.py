@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageDraw
 
 from .assets import NUM_SPECIES, PlantAndDecorAssets
+from .environment import tint_bgra_inplace
 from .win32_api import get_process_exe_name
 
 
@@ -112,6 +113,26 @@ class SnowFlake:
     settled: float = 0.0
 
 
+@dataclass
+class RainDrop:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    length: float
+    splash_y: float
+
+
+@dataclass
+class Firefly:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    phase: float
+    radius: float
+
+
 def species_for_window(hwnd: int, christmas_mode: bool) -> int:
     nm = get_process_exe_name(hwnd)
     sp = -1
@@ -171,6 +192,9 @@ class GardenManager:
         self.harvest_acc = 0.0
         self.harvest_burst_plant = -1
         self.flakes: list[SnowFlake] = []
+        self.rain_drops: list[RainDrop] = []
+        self.fireflies: list[Firefly] = []
+        self.weather_t = 0.0
         self.last_w = 0
 
         # Current layout geometry (physical px)
@@ -530,7 +554,7 @@ class GardenManager:
                 alive_r.append(rp)
         g.ripples = alive_r[-32:]
 
-    def _draw_pond(self, buf: np.ndarray, g: Garden, W: int, H: int, dpi: int, lawn: float, snow: bool):
+    def _draw_pond(self, buf: np.ndarray, g: Garden, W: int, H: int, dpi: int, lawn: float, snow: bool, time_phase: str = "noon"):
         buf.fill(0)
         dp = dpi / 96.0
         bottom_inset = max(1, int(1 * dp))
@@ -561,16 +585,39 @@ class GardenManager:
                 wr = 116.0 - 38.0 * depth_k
                 wg = 192.0 - 52.0 * depth_k
                 wb = 232.0 - 32.0 * depth_k
+            elif time_phase == "dusk":
+                # Sunset coral-teal pond surface reflection
+                wr = 138.0 - 66.0 * depth_k
+                wg = 178.0 - 52.0 * depth_k
+                wb = 212.0 - 38.0 * depth_k
+            elif time_phase == "dawn":
+                # Dewy peach-cerulean morning water
+                wr = 112.0 - 44.0 * depth_k
+                wg = 202.0 - 54.0 * depth_k
+                wb = 226.0 - 36.0 * depth_k
+            elif time_phase == "night":
+                # Moonlit indigo pond (paired with subtle night grading)
+                wr = 76.0 - 32.0 * depth_k
+                wg = 152.0 - 46.0 * depth_k
+                wb = 218.0 - 38.0 * depth_k
             else:
                 wr = 98.0 - 44.0 * depth_k
                 wg = 204.0 - 56.0 * depth_k
                 wb = 218.0 - 42.0 * depth_k
 
-            # Sparkling translucent sunlit meniscus crest right at water's top surface
+            # Sparkling translucent meniscus crest right at water's top surface
             crest = (ys >= wave_y[None, :]) & (ys < wave_y[None, :] + 2.0 * dp)
-            wr = np.where(crest, 218.0, wr)
-            wg = np.where(crest, 249.0, wg)
-            wb = np.where(crest, 255.0, wb)
+            if time_phase == "dusk":
+                cr, cg, cb = 248.0, 224.0, 186.0
+            elif time_phase == "dawn":
+                cr, cg, cb = 246.0, 232.0, 236.0
+            elif time_phase == "night":
+                cr, cg, cb = 216.0, 236.0, 255.0
+            else:
+                cr, cg, cb = 218.0, 249.0, 255.0
+            wr = np.where(crest, cr, wr)
+            wg = np.where(crest, cg, wg)
+            wb = np.where(crest, cb, wb)
 
             alpha_w = np.where(in_water, np.where(crest, 236.0, 214.0) * edge[None, :], 0.0)
             a_f = (alpha_w / 255.0)
@@ -1201,11 +1248,21 @@ class GardenManager:
                      job: int, job_plant: int, cat_frame: int, cat_x: float,
                      spout_dx: int, spout_up: int,
                      cat_on_sill: bool = False, cat_moving: bool = False,
-                     pond_mode: bool = False) -> bytes:
+                     pond_mode: bool = False,
+                     time_phase: str = "noon", weather: str = "auto") -> bytes:
         self.sway_t += dt
         self.tree_t += dt
+        self.weather_t += dt
         dp = dpi / 96.0
         bottom_inset = max(1, int(1 * dp))
+        eff_weather = weather if weather in ("sunny", "rain", "snow") else ("snow" if snow_enabled else "sunny")
+        snow_active = (eff_weather == "snow")
+        rain_active = (eff_weather == "rain")
+
+        # Natural rainfall gently hydrates garden crops
+        if rain_active and not pond_mode:
+            for p in g.plants:
+                p.water = min(1.0, p.water + 0.016 * dt)
 
         # Canvas is premultiplied BGRA
         buf = np.empty((H, W, 4), dtype=np.uint8)
@@ -1214,9 +1271,9 @@ class GardenManager:
             w_dip = int(W * 96 / max(1, dpi))
             self.ensure_pond_fish(g, w_dip)
             self.advance_pond(g, dt, W, H, dpi, lawn, job, job_plant, cat_frame, cat_lx, cat_moving)
-            self._draw_pond(buf, g, W, H, dpi, lawn, snow_enabled)
+            self._draw_pond(buf, g, W, H, dpi, lawn, snow_active, time_phase=time_phase)
         else:
-            self._draw_dynamic_grass(buf, W, H, dpi, lawn, snow_enabled, dt, cat_lx, cat_moving)
+            self._draw_dynamic_grass(buf, W, H, dpi, lawn, snow_active, dt, cat_lx, cat_moving)
 
         # 1) Christmas Tree sitting on the right side of the sill (before buttons)
         if christmas_tree and self.assets.scaled_tree:
@@ -1249,13 +1306,26 @@ class GardenManager:
                 dy = bottom - bm.shape[0] + int(p.y_jit)
                 phase = p.u * 5.4 + p.sp * 2.3
                 shaking = 1.0 if (job == 6 and job_plant == pi) else 0.0
-                shine = max(p.wet * 0.55, (0.14 + 0.08 * math.sin(self.sway_t * 4.0 + phase)) if p.fert > 0.0 else 0.0)
+                wet_boost = max(p.wet * 0.55, 0.14 if rain_active else 0.0)
+                shine = max(wet_boost, (0.14 + 0.08 * math.sin(self.sway_t * 4.0 + phase)) if p.fert > 0.0 else 0.0)
                 self._blit_plant_sway(buf, bm, dx, dy, phase, shine, dp, shake=shaking)
 
-        # 3) Falling snow particles
-        self.update_snow(dt, W, H, dpi, snow_enabled)
-        if snow_enabled and self.flakes:
+        # 2.5) Atmospheric time-of-day & overcast grading (before luminous/weather overlays)
+        tint_bgra_inplace(buf, time_phase, eff_weather)
+
+        # 2.8) Evening fireflies (twinkle gently over plants & pond at night)
+        self.update_fireflies(dt, W, H, dp, enabled=(time_phase == "night"))
+        if time_phase == "night" and self.fireflies:
+            self._draw_fireflies(buf, W, H, dp)
+
+        # 3) Falling snow or rain particles
+        self.update_snow(dt, W, H, dpi, snow_active)
+        if snow_active and self.flakes:
             self._draw_snow(buf, W, H, dp)
+
+        self.update_rain(dt, g, W, H, dpi, lawn, pond_mode, enabled=rain_active)
+        if rain_active and self.rain_drops:
+            self._draw_rain(buf, W, H, dp)
 
         # 4) Water droplets / splashes & falling harvested fruits/wheat
         self.update_bits(dt, H, bottom_inset, job, job_plant, cat_frame, cat_x, spout_dx, spout_up, g)
@@ -1406,3 +1476,146 @@ class GardenManager:
                     buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + g * fa))
                     buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + r * fa))
                     buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + a)))
+
+    def update_fireflies(self, dt: float, W: int, H: int, dp: float, enabled: bool):
+        if not enabled:
+            self.fireflies.clear()
+            return
+        target_n = max(4, min(14, int(W / (95 * dp))))
+        while len(self.fireflies) < target_n:
+            self.fireflies.append(Firefly(
+                x=random.uniform(12 * dp, max(24 * dp, W - 12 * dp)),
+                y=random.uniform(max(10 * dp, H * 0.25), H - 10 * dp),
+                vx=random.uniform(-10.0, 10.0) * dp,
+                vy=random.uniform(-6.0, 6.0) * dp,
+                phase=random.uniform(0.0, 6.28),
+                radius=random.uniform(1.5, 2.3) * dp,
+            ))
+        if len(self.fireflies) > target_n:
+            self.fireflies = self.fireflies[:target_n]
+        for ff in self.fireflies:
+            ff.x += (ff.vx + math.sin(self.weather_t * 1.4 + ff.phase) * 5.0 * dp) * dt
+            ff.y += (ff.vy + math.cos(self.weather_t * 1.9 + ff.phase * 1.3) * 4.0 * dp) * dt
+            if ff.x < 10 * dp:
+                ff.x = 10 * dp
+                ff.vx = abs(ff.vx)
+            elif ff.x > W - 10 * dp:
+                ff.x = W - 10 * dp
+                ff.vx = -abs(ff.vx)
+            if ff.y < H * 0.20:
+                ff.y = H * 0.20
+                ff.vy = abs(ff.vy)
+            elif ff.y > H - 8 * dp:
+                ff.y = H - 8 * dp
+                ff.vy = -abs(ff.vy)
+
+    def _draw_fireflies(self, buf: np.ndarray, W: int, H: int, dp: float):
+        for ff in self.fireflies:
+            glow = 0.45 + 0.55 * max(0.0, math.sin(self.weather_t * 3.1 + ff.phase))
+            a_core = int(235 * glow)
+            if a_core <= 20:
+                continue
+            cx, cy = int(round(ff.x)), int(round(ff.y))
+            r = max(1, int(round(ff.radius)))
+            for oy in range(-r - 1, r + 2):
+                ty = cy + oy
+                if ty < 0 or ty >= H:
+                    continue
+                for ox in range(-r - 1, r + 2):
+                    tx = cx + ox
+                    if tx < 0 or tx >= W:
+                        continue
+                    d2 = ox * ox + oy * oy
+                    if d2 <= 1:
+                        fa = a_core / 255.0
+                        inv = 1.0 - fa
+                        # Warm chartreuse-gold firefly core
+                        cr, cg, cb = 255.0, 248.0, 168.0
+                        buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + cb * fa))
+                        buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + cg * fa))
+                        buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + cr * fa))
+                        buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + a_core)))
+                    elif d2 <= (r + 1) * (r + 1):
+                        ha = int(a_core * 0.38)
+                        fa = ha / 255.0
+                        inv = 1.0 - fa
+                        buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + 135.0 * fa))
+                        buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + 242.0 * fa))
+                        buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + 225.0 * fa))
+                        buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + ha)))
+
+    def update_rain(self, dt: float, g: Garden, W: int, H: int, dpi: int, lawn: float, pond_mode: bool, enabled: bool):
+        if not enabled:
+            self.rain_drops.clear()
+            return
+        dp = dpi / 96.0
+        target_n = max(18, min(68, int(W / (18 * dp))))
+        pond_h = max(int(18 * dp), int((24.0 + 10.0 * lawn) * dp))
+        floor_y = H - max(2, int(3 * dp))
+        surface_y = max(6.0, float(H - pond_h + int(6 * dp))) if pond_mode else float(floor_y)
+
+        while len(self.rain_drops) < target_n:
+            self.rain_drops.append(RainDrop(
+                x=random.uniform(6 * dp, max(16 * dp, W - 6 * dp)),
+                y=random.uniform(-24 * dp, floor_y),
+                vx=-36.0 * dp,
+                vy=random.uniform(220.0, 310.0) * dp,
+                length=random.uniform(7.0, 12.0) * dp,
+                splash_y=random.uniform(surface_y, float(floor_y)) if pond_mode else float(floor_y),
+            ))
+        if len(self.rain_drops) > target_n:
+            self.rain_drops = self.rain_drops[:target_n]
+
+        for d in self.rain_drops:
+            d.x += d.vx * dt
+            d.y += d.vy * dt
+            if d.y >= d.splash_y or d.x < 0 or d.x > W:
+                if d.y >= d.splash_y and 10 * dp <= d.x <= W - 10 * dp:
+                    if pond_mode and len(g.ripples) < 18 and random.random() < 0.28:
+                        g.ripples.append(PondRipple(
+                            x=d.x,
+                            y=d.splash_y,
+                            r=1.8 * dp,
+                            max_r=random.uniform(6.0, 11.0) * dp,
+                            life=0.45,
+                            max_life=0.45,
+                        ))
+                    if len(self.bits) < 90 and random.random() < 0.22:
+                        self.bits.append(WaterBit(
+                            x=d.x,
+                            y=d.splash_y - 1.5 * dp,
+                            vx=random.uniform(-28.0, 28.0) * dp,
+                            vy=random.uniform(-55.0, -28.0) * dp,
+                            life=0.28,
+                            max_life=0.28,
+                            ty=d.splash_y + 2.0 * dp,
+                            kind=1,
+                        ))
+                d.x = random.uniform(6 * dp, max(16 * dp, W + 18 * dp))
+                d.y = random.uniform(-26 * dp, -4 * dp)
+                d.splash_y = random.uniform(surface_y, float(floor_y)) if pond_mode else float(floor_y)
+
+    def _draw_rain(self, buf: np.ndarray, W: int, H: int, dp: float):
+        a = 185
+        fa = a / 255.0
+        inv = 1.0 - fa
+        for d in self.rain_drops:
+            steps = max(4, int(round(d.length)))
+            dx_step = (d.vx / max(1.0, d.vy))
+            for i in range(steps):
+                px = int(round(d.x - dx_step * i))
+                py = int(round(d.y - i))
+                if 0 <= px < W and 0 <= py < H:
+                    fade = (1.0 - i / max(1.0, float(steps))) * fa
+                    finv = 1.0 - fade
+                    buf[py, px, 0] = min(255, int(buf[py, px, 0] * finv + 252.0 * fade))
+                    buf[py, px, 1] = min(255, int(buf[py, px, 1] * finv + 230.0 * fade))
+                    buf[py, px, 2] = min(255, int(buf[py, px, 2] * finv + 184.0 * fade))
+                    buf[py, px, 3] = min(255, max(int(buf[py, px, 3]), int(buf[py, px, 3] * finv + a * (1.0 - i / max(1.0, float(steps))))))
+                    if dp >= 1.25 and px + 1 < W:
+                        f2 = fade * 0.45
+                        i2 = 1.0 - f2
+                        buf[py, px + 1, 0] = min(255, int(buf[py, px + 1, 0] * i2 + 240.0 * f2))
+                        buf[py, px + 1, 1] = min(255, int(buf[py, px + 1, 1] * i2 + 216.0 * f2))
+                        buf[py, px + 1, 2] = min(255, int(buf[py, px + 1, 2] * i2 + 170.0 * f2))
+                        buf[py, px + 1, 3] = min(255, max(int(buf[py, px + 1, 3]), int(buf[py, px + 1, 3] * i2 + a * 0.45)))
