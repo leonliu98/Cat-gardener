@@ -1,8 +1,8 @@
 # 小猫园丁 · Cat-gardener
 
-一只在 Windows 桌面与活动窗口标题栏上漫步、晒太阳、照料花草、还能在冬日伴着雪花与圣诞树陪你的 2D 桌面猫咪小组件。
+一只在 Windows 桌面与活动窗口标题栏上漫步、晒太阳、照料花草、抓鱼、还能在冬日伴着雪花与圣诞树陪你的 2D 桌面猫咪小组件，也会跟着电脑时间和本地天气慢慢切换，甚至还有手机版！
 
-> **Cat-gardener (小猫园丁)** is a lightweight 2D Windows desktop pet & windowsill garden widget. Watch your cat stroll across active window title bars, nap in the sun, tend blooming plants, and celebrate winter with falling snow and a twinkling Christmas tree.
+> **Cat-gardener (小猫园丁)** is a lightweight 2D Windows desktop pet, windowsill garden & lotus fish pond widget. Watch your cat stroll across active window title bars, nap in the sun, tend crops or catch koi, adapt to local time-of-day & live weather, and celebrate winter with falling snow and a twinkling Christmas tree — also available on Android!
 
 ---
 
