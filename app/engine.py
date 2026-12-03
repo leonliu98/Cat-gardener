@@ -19,8 +19,8 @@ from .panel import SettingsPanel
 from .win32_api import (
     user32, gdi32, kernel32, shell32,
     POINT, RECT, MSG, MONITORINFO, NOTIFYICONDATAW, WNDCLASSEXW, WNDPROC, ENUMWINDOWSPROC,
-    WS_POPUP, WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE,
-    SW_HIDE, SW_SHOWNOACTIVATE, GWL_STYLE, GWL_EXSTYLE, HWND_TOPMOST,
+    WS_POPUP, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_NOACTIVATE,
+    SW_HIDE, SW_SHOWNOACTIVATE, GWL_STYLE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST, GW_HWNDPREV,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
     MONITOR_DEFAULTTONEAREST, GA_ROOT,
     HTTRANSPARENT, HTCLIENT, MA_NOACTIVATE,
@@ -192,6 +192,7 @@ class WindowGardenerEngine:
         self.force_layout = False
         self.pour_front = False
         self.garden_visible = False
+        self._last_garden_hwnd = None
 
         # Loop timing & input edge triggers
         self.paused = False
@@ -651,15 +652,25 @@ class WindowGardenerEngine:
         self.x = max(float(self.edge_x0), min(float(self.edge_x1), self.x))
 
     def _is_covered(self, rect_tuple: tuple[int, int, int, int], win) -> bool:
+        # Foreground window itself is never considered covered by unrelated transparent helper overlays.
+        try:
+            if win and win == user32.GetForegroundWindow():
+                return False
+        except Exception:
+            pass
         now = self.now()
-        if not self._zlist or win not in self._zlist or win != self._zlist_target or now - self._zlist_ts > 350:
+        if not self._zlist or win not in self._zlist or win != self._zlist_target or now - self._zlist_ts > 220:
             z = []
 
             @ENUMWINDOWSPROC
             def _cb(h, _lp):
                 if not user32.IsWindowVisible(h) or is_cloaked(h) or self._is_our_window(h):
                     return True
-                if user32.GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
+                ex = user32.GetWindowLongW(h, GWL_EXSTYLE)
+                if ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT):
+                    return True
+                st = user32.GetWindowLongW(h, GWL_STYLE)
+                if (st & WS_CAPTION) != WS_CAPTION and (ex & WS_EX_NOACTIVATE):
                     return True
                 r = get_visual_rect(h)
                 if r and r.right > r.left and r.bottom > r.top:
@@ -774,17 +785,32 @@ class WindowGardenerEngine:
         return sx, left
 
     def _raise_stack(self):
-        base = HWND_TOPMOST if (self.dragging or not self.target or self.swap_active) else self.target
         flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        want_topmost = bool(self.dragging or not self.target or self.swap_active)
+        if want_topmost:
+            insert_after = HWND_TOPMOST
+        else:
+            # Clear stale WS_EX_TOPMOST left over from dragging/swap before inserting in normal band
+            for hw in (self.hwnd_sprite, self.hwnd_garden):
+                if hw and (user32.GetWindowLongW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST):
+                    user32.SetWindowPos(hw, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+            # Find non-topmost peer directly ABOVE self.target so both sprite & garden sit in front of target
+            prev = user32.GetWindow(self.target, GW_HWNDPREV)
+            steps = 0
+            while prev and steps < 64 and (self._is_our_window(prev) or (user32.GetWindowLongW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST)):
+                prev = user32.GetWindow(prev, GW_HWNDPREV)
+                steps += 1
+            insert_after = prev if prev else HWND_TOP
+
         if self.hwnd_garden and self.garden_visible:
             if self.pour_front:
-                user32.SetWindowPos(self.hwnd_sprite, base, 0, 0, 0, 0, flags)
-                user32.SetWindowPos(self.hwnd_garden, self.hwnd_sprite, 0, 0, 0, 0, flags)
-            else:
-                user32.SetWindowPos(self.hwnd_garden, base, 0, 0, 0, 0, flags)
+                user32.SetWindowPos(self.hwnd_garden, insert_after, 0, 0, 0, 0, flags)
                 user32.SetWindowPos(self.hwnd_sprite, self.hwnd_garden, 0, 0, 0, 0, flags)
+            else:
+                user32.SetWindowPos(self.hwnd_sprite, insert_after, 0, 0, 0, 0, flags)
+                user32.SetWindowPos(self.hwnd_garden, self.hwnd_sprite, 0, 0, 0, 0, flags)
         else:
-            user32.SetWindowPos(self.hwnd_sprite, base, 0, 0, 0, 0, flags)
+            user32.SetWindowPos(self.hwnd_sprite, insert_after, 0, 0, 0, 0, flags)
         if self.swap_active and self.hwnd_swap:
             user32.SetWindowPos(self.hwnd_swap, HWND_TOPMOST, 0, 0, 0, 0, flags)
         self.last_raise = self.now()
@@ -949,9 +975,14 @@ class WindowGardenerEngine:
         def can_host(h):
             return bool(h and user32.IsWindow(h) and user32.IsWindowVisible(h) and not user32.IsIconic(h) and not is_cloaked(h))
 
-        if self.job and can_host(self.job_win):
+        if self.job and self.job_win and (not self.target or self.job_win == self.target) and can_host(self.job_win):
             gw = self.job_win
         else:
+            if self.job_win and self.target and self.job_win != self.target:
+                self.job = 0
+                self.job_plant = -1
+                self.job_win = None
+                self._set_pour_front(False)
             if self.garden_win and not can_host(self.garden_win):
                 self.garden_win = None
             if can_host(self.target):
@@ -989,7 +1020,14 @@ class WindowGardenerEngine:
 
         W = x1 - x0
         H = self.garden_mgr.garden_h
-        if r.top - H < mi.rcMonitor.top + 2:
+        base_cat_h = self.sprites.actions["idle"][0].h if (self.sprites and self.sprites.actions.get("idle")) else 84
+        # Match cat's clamped top-of-screen floor so near-top & maximized windows still keep the garden/pond under the cat
+        g_bot = max(r.top, mi.rcMonitor.top + base_cat_h)
+        gy = g_bot - H
+        crop_top = max(0, mi.rcMonitor.top - gy)
+        vis_y = gy + crop_top
+        vis_h = H - crop_top
+        if vis_h < 12:
             self._hide_garden()
             return
 
@@ -1003,7 +1041,7 @@ class WindowGardenerEngine:
             self.garden_mgr.left_pad = int(10 * dp)
             self.garden_mgr.band_w = max(10, W - self.garden_mgr.left_pad - 10)
 
-        if not self.dragging and self._is_covered((x0, r.top - H, x1, r.top), gw):
+        if not self.dragging and self._is_covered((x0, vis_y, x1, g_bot), gw):
             self._hide_garden()
             return
 
@@ -1017,16 +1055,45 @@ class WindowGardenerEngine:
             cat_on_sill=cat_on_sill, cat_moving=cat_moving,
             pond_mode=self.cfg.pond_mode,
         )
-        self.garden_surf.push_bytes(self.hwnd_garden, x0, r.top - H, W, H, bgra_bytes)
+        if crop_top > 0:
+            bgra_bytes = bgra_bytes[crop_top * W * 4:]
+        self.garden_surf.push_bytes(self.hwnd_garden, x0, vis_y, W, vis_h, bgra_bytes)
+        need_raise = (not self.garden_visible) or (gw != self._last_garden_hwnd)
+        self._last_garden_hwnd = gw
         if not self.garden_visible:
             user32.ShowWindow(self.hwnd_garden, SW_SHOWNOACTIVATE)
             self.garden_visible = True
+        if need_raise:
             self._raise_stack()
 
     def _hide_garden(self):
         if self.garden_visible:
             user32.ShowWindow(self.hwnd_garden, SW_HIDE)
             self.garden_visible = False
+
+    def _switch_to_target(self, new_target, pnow: float, garden_interval: float, enter_climb: bool = True):
+        """Attach cat & garden strip cleanly to new_target in a single atomic transition."""
+        self.stay_win = None
+        self.target = new_target
+        self.garden_win = new_target
+        self.job = 0
+        self.job_plant = -1
+        self.job_win = None
+        self._set_pour_front(False)
+        self._zlist = []
+        self._zlist_ts = 0
+        self._zlist_target = None
+        self._update_edge()
+        if enter_climb and not self.dragging and not self.drop_falling and self.state != "drop":
+            self.enter_state("climb")
+            self.x = float((self.edge_x0 + self.edge_x1) // 2)
+        dpi = get_monitor_dpi(self.target)
+        if dpi != self.dpi:
+            self.dpi = dpi
+            self.apply_scales()
+        self.last_garden_perf = pnow
+        self._update_garden(garden_interval)
+        self._raise_stack()
 
     def _tick(self):
         now = self.now()
@@ -1046,34 +1113,19 @@ class WindowGardenerEngine:
             return
 
         # Target window polling
-        if not self.swap_active and now - self.last_target_check > 400 and now >= self.target_hold_until and not self.walk_home and not self.climb_up:
+        if not self.swap_active and now - self.last_target_check > 150 and now >= self.target_hold_until and not self.walk_home and not self.climb_up:
             self.last_target_check = now
             t = self._pick_target()
             if not t:
                 self._update_edge()
-            elif not self.target:
-                if t != self.stay_win:
-                    self.stay_win = None
-                    self.target = t
-                    self._update_edge()
-                    if not self.dragging and not self.drop_falling and self.state != "drop":
-                        self.enter_state("climb")
-                        self.x = float((self.edge_x0 + self.edge_x1) // 2)
-                else:
-                    self._update_edge()
-            elif t != self.target:
-                self.target = t
-                self._update_edge()
-                if not self.dragging and not self.drop_falling and self.state != "drop":
-                    self.enter_state("climb")
-                    self.x = float((self.edge_x0 + self.edge_x1) // 2)
+            elif (not self.target and t != self.stay_win) or (self.target and t != self.target):
+                self._switch_to_target(t, pnow, garden_interval, enter_climb=True)
             else:
                 self._update_edge()
-
-            dpi = get_monitor_dpi(self.target)
-            if dpi != self.dpi:
-                self.dpi = dpi
-                self.apply_scales()
+                dpi = get_monitor_dpi(self.target)
+                if dpi != self.dpi:
+                    self.dpi = dpi
+                    self.apply_scales()
 
         # Cat-Swap Duel takes priority while active
         if self.swap_active:
@@ -1095,6 +1147,10 @@ class WindowGardenerEngine:
             if self._cursor_on_cat(cx, cy):
                 self.dragging = True
                 self.drop_falling = False
+                self.job = 0
+                self.job_plant = -1
+                self.job_win = None
+                self._set_pour_front(False)
                 self.enter_state("hold")
                 self._raise_stack()
         self.prev_lbtn = lbtn
@@ -1392,9 +1448,9 @@ class WindowGardenerEngine:
             if t >= 1.0:
                 self.ledge_up = False
                 self.force_y_active = False
-                self.target = self.home_win
+                hw = self.home_win
                 self.home_win = None
-                self._update_edge()
+                self._switch_to_target(hw, pnow, garden_interval, enter_climb=False)
                 self.x = max(float(self.edge_x0), min(float(self.edge_x1), self.climb_land_x))
                 self.xf_prev = self._current_bitmap()
                 self.xf_t = 0.0
@@ -1782,7 +1838,7 @@ class WindowGardenerEngine:
             "YuanDingSwap", "", WS_POPUP, 0, 0, 16, 16, None, None, self.hinst, None
         )
         self.hwnd_garden = user32.CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             "YuanDingGarden", "", WS_POPUP, 0, 0, 16, 16, None, None, self.hinst, None
         )
         self.panel = SettingsPanel(self.hinst, self.screen_dc, self)
