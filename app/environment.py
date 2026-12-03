@@ -97,11 +97,27 @@ def parse_wttr_weather_code(code: int) -> str:
     return "sunny"
 
 
-def tint_bgra_inplace(buf: np.ndarray, time_phase: str, weather: str = "sunny") -> None:
-    """Apply subtle atmospheric grading in-place on premultiplied BGRA uint8 buffer."""
+_SCENE_LUT2D: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+_CAT_LUT2D: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _build_lut2d(rf: float, gf: float, bf: float, off_r: float, off_g: float, off_b: float):
+    v = np.arange(256, dtype=np.float32)[:, None]
+    a = np.arange(256, dtype=np.float32)[None, :]
+    af = a * (1.0 / 255.0)
+    lut_b = np.clip(np.rint(v * bf + off_b * af), 0.0, a).astype(np.uint8)
+    lut_g = np.clip(np.rint(v * gf + off_g * af), 0.0, a).astype(np.uint8)
+    lut_r = np.clip(np.rint(v * rf + off_r * af), 0.0, a).astype(np.uint8)
+    return lut_b, lut_g, lut_r
+
+
+def _get_scene_luts(time_phase: str, weather: str):
+    key = (time_phase, weather)
+    hit = _SCENE_LUT2D.get(key)
+    if hit is not None:
+        return hit
     rf, gf, bf = TIME_RGB_FACTORS.get(time_phase, (1.0, 1.0, 1.0))
     if weather == "rain":
-        # Overcast cool moisture sheen on rainy days
         rf *= 0.90
         gf *= 0.94
         bf *= 1.02
@@ -109,40 +125,20 @@ def tint_bgra_inplace(buf: np.ndarray, time_phase: str, weather: str = "sunny") 
         rf *= 0.98
         gf *= 1.00
         bf *= 1.04
-
-    if abs(rf - 1.0) < 1e-3 and abs(gf - 1.0) < 1e-3 and abs(bf - 1.0) < 1e-3:
-        return
-
-    a_u8 = buf[..., 3]
-    alpha = a_u8 > 0
-    if not np.any(alpha):
-        return
-
-    a_f = a_u8.astype(np.float32) / 255.0
-    max_c = a_u8.astype(np.float32)
-    b = buf[..., 0].astype(np.float32) * bf
-    g = buf[..., 1].astype(np.float32) * gf
-    r = buf[..., 2].astype(np.float32) * rf
-
-    if time_phase == "dusk":
-        # Warm sunset lift on mid/high tones scaled by premultiplied alpha
-        r += 8.0 * a_f
-        g += 2.0 * a_f
-    elif time_phase == "dawn":
-        r += 4.0 * a_f
-        b += 6.0 * a_f
-    elif time_phase == "night":
-        b += 7.0 * a_f
-
-    buf[..., 0] = np.where(alpha, np.clip(b, 0.0, max_c), 0).astype(np.uint8)
-    buf[..., 1] = np.where(alpha, np.clip(g, 0.0, max_c), 0).astype(np.uint8)
-    buf[..., 2] = np.where(alpha, np.clip(r, 0.0, max_c), 0).astype(np.uint8)
+    off_r = 8.0 if time_phase == "dusk" else (4.0 if time_phase == "dawn" else 0.0)
+    off_g = 2.0 if time_phase == "dusk" else 0.0
+    off_b = 6.0 if time_phase == "dawn" else (7.0 if time_phase == "night" else 0.0)
+    hit = _build_lut2d(rf, gf, bf, off_r, off_g, off_b)
+    _SCENE_LUT2D[key] = hit
+    return hit
 
 
-def tint_cat_rgba_copy(rgba: np.ndarray, time_phase: str, weather: str = "sunny") -> np.ndarray:
-    """Return a tinted copy of a cat RGBA uint8 sprite preserving eyes/white fur legibility."""
+def _get_cat_luts(time_phase: str, weather: str):
+    key = (time_phase, weather)
+    hit = _CAT_LUT2D.get(key)
+    if hit is not None:
+        return hit
     rf, gf, bf = TIME_RGB_FACTORS.get(time_phase, (1.0, 1.0, 1.0))
-    # Keep character lighting milder than scenery so cat markings stay recognizable at night.
     rf = 1.0 + (rf - 1.0) * 0.62
     gf = 1.0 + (gf - 1.0) * 0.62
     bf = 1.0 + (bf - 1.0) * 0.62
@@ -150,24 +146,40 @@ def tint_cat_rgba_copy(rgba: np.ndarray, time_phase: str, weather: str = "sunny"
         rf *= 0.94
         gf *= 0.96
         bf *= 1.02
+    off_r = 4.0 if time_phase == "dusk" else 0.0
+    off_b = 5.0 if time_phase == "night" else 0.0
+    hit = _build_lut2d(rf, gf, bf, off_r, 0.0, off_b)
+    _CAT_LUT2D[key] = hit
+    return hit
 
-    if abs(rf - 1.0) < 1e-3 and abs(gf - 1.0) < 1e-3 and abs(bf - 1.0) < 1e-3:
-        return rgba
 
-    out = rgba.copy()
-    alpha = out[..., 3] > 0
-    if not np.any(alpha):
-        return out
-    r = out[..., 0].astype(np.float32) * rf
-    g = out[..., 1].astype(np.float32) * gf
-    b = out[..., 2].astype(np.float32) * bf
-    if time_phase == "night":
-        b += 5.0
-    elif time_phase == "dusk":
-        r += 4.0
-    out[..., 0] = np.where(alpha, np.clip(r, 0.0, 255.0), 0).astype(np.uint8)
-    out[..., 1] = np.where(alpha, np.clip(g, 0.0, 255.0), 0).astype(np.uint8)
-    out[..., 2] = np.where(alpha, np.clip(b, 0.0, 255.0), 0).astype(np.uint8)
+def tint_bgra_inplace(buf: np.ndarray, time_phase: str, weather: str = "sunny") -> None:
+    """Fast L1-cached 2D[val, alpha] LUT grading on active non-empty rows of premultiplied BGRA."""
+    if time_phase == "noon" and weather == "sunny":
+        return
+    rows = np.flatnonzero(buf[..., 3].any(axis=1))
+    if len(rows) == 0:
+        return
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    sub = buf[y0:y1]
+    lut_b, lut_g, lut_r = _get_scene_luts(time_phase, weather)
+    a = sub[..., 3]
+    sub[..., 0] = lut_b[sub[..., 0], a]
+    sub[..., 1] = lut_g[sub[..., 1], a]
+    sub[..., 2] = lut_r[sub[..., 2], a]
+
+
+def tint_cat_bgra_copy(bgra: np.ndarray, time_phase: str, weather: str = "sunny") -> np.ndarray:
+    """Return a fast 2D LUT-graded copy of a premultiplied BGRA cat sprite."""
+    if time_phase == "noon" and weather != "rain":
+        return bgra
+    lut_b, lut_g, lut_r = _get_cat_luts(time_phase, weather)
+    out = np.empty_like(bgra)
+    a = bgra[..., 3]
+    out[..., 0] = lut_b[bgra[..., 0], a]
+    out[..., 1] = lut_g[bgra[..., 1], a]
+    out[..., 2] = lut_r[bgra[..., 2], a]
+    out[..., 3] = a
     return out
 
 

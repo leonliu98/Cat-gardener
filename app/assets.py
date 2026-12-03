@@ -1,4 +1,5 @@
-"""Asset loading, scaling, premultiplied BGRA conversion, and caching."""
+"""Asset loading, scaling, premultiplied BGRA conversion, and memory-efficient caching."""
+import gc
 import os
 import sys
 import numpy as np
@@ -44,7 +45,7 @@ ACTION_DEFS = {
     "birdwatch":{"frames": 6,"frame_ms": 155, "anchor": 0, "loop": False},
     "roll":   {"frames": 6,  "frame_ms": 175, "anchor": 0, "loop": False},
     "harvest":{"frames": 6,  "frame_ms": 145, "anchor": 0, "loop": False},
-    "fertilize":{"frames": 6, "frame_ms": 210, "anchor": 0, "loop": False},
+    "fertilize":{"frames": 6,  "frame_ms": 210, "anchor": 0, "loop": False},
     "splash": {"frames": 6,  "frame_ms": 125, "anchor": 0, "loop": False},
     "fish":   {"frames": 6,  "frame_ms": 185, "anchor": 0, "loop": False},
 }
@@ -52,59 +53,78 @@ ACTION_DEFS = {
 HAT_SPEC = 130.0  # matches compact 0.65x packed sprites in assets/cats
 PLANT_SPEC = 200.0
 NUM_SPECIES = 12
+_FLIPPABLE_ACTS = frozenset({
+    "crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play",
+    "yawn", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest",
+    "fertilize", "splash", "fish",
+})
+
+
+def rgba_to_premul_bgra(rgba: np.ndarray) -> np.ndarray:
+    """Convert straight RGBA uint8 image into contiguous premultiplied BGRA uint8."""
+    arr = np.asarray(rgba, dtype=np.uint8)
+    a = arr[..., 3].astype(np.uint16)
+    bgra = np.empty_like(arr)
+    bgra[..., 0] = (arr[..., 2].astype(np.uint16) * a // 255).astype(np.uint8)
+    bgra[..., 1] = (arr[..., 1].astype(np.uint16) * a // 255).astype(np.uint8)
+    bgra[..., 2] = (arr[..., 0].astype(np.uint16) * a // 255).astype(np.uint8)
+    bgra[..., 3] = arr[..., 3]
+    return np.ascontiguousarray(bgra, dtype=np.uint8)
 
 
 class Bitmap:
-    """Premultiplied BGRA bitmap ready for UpdateLayeredWindow + RGBA numpy view."""
+    """Compact single-buffer premultiplied BGRA bitmap with zero-copy alpha view."""
 
-    __slots__ = ("w", "h", "rgba", "bgra_bytes", "alpha")
+    __slots__ = ("w", "h", "bgra", "alpha")
 
-    def __init__(self, rgba: np.ndarray):
-        self.h, self.w = rgba.shape[:2]
-        self.rgba = np.ascontiguousarray(rgba, dtype=np.uint8)
-        self.alpha = self.rgba[..., 3]
-        # Premultiplied BGRA for GDI DIBSection
-        a = self.alpha.astype(np.uint16)[..., None]
-        bgra = np.empty_like(self.rgba)
-        bgra[..., 0] = (self.rgba[..., 2].astype(np.uint16) * a[..., 0] // 255).astype(np.uint8)
-        bgra[..., 1] = (self.rgba[..., 1].astype(np.uint16) * a[..., 0] // 255).astype(np.uint8)
-        bgra[..., 2] = (self.rgba[..., 0].astype(np.uint16) * a[..., 0] // 255).astype(np.uint8)
-        bgra[..., 3] = self.alpha
-        self.bgra_bytes = bgra.tobytes()
+    def __init__(self, rgba: np.ndarray | None = None, *, bgra: np.ndarray | None = None):
+        if bgra is not None:
+            self.bgra = np.ascontiguousarray(bgra, dtype=np.uint8)
+        elif rgba is not None:
+            self.bgra = rgba_to_premul_bgra(rgba)
+        else:
+            self.bgra = np.zeros((1, 1, 4), dtype=np.uint8)
+        self.h, self.w = self.bgra.shape[:2]
+        self.alpha = self.bgra[..., 3]
 
     def flip_h(self) -> "Bitmap":
-        return Bitmap(self.rgba[:, ::-1, :].copy())
+        return Bitmap(bgra=self.bgra[:, ::-1, :].copy())
 
 
-def _resize_pil(im: Image.Image, scale: float) -> Image.Image:
-    """Premultiplied-alpha resampling to avoid bright/dark outline halos."""
+def _resize_pil_to_premul_bgra(im: Image.Image, scale: float) -> np.ndarray:
+    """Premultiplied-alpha resampling returning compact premultiplied BGRA directly."""
     nw = max(1, int(round(im.width * scale)))
     nh = max(1, int(round(im.height * scale)))
     resamp = Image.Resampling.LANCZOS if scale < 0.8 else Image.Resampling.BILINEAR
-    rgba = np.array(im.convert("RGBA"), dtype=np.float32)
-    a = rgba[..., 3:4] / 255.0
-    premult = np.empty_like(rgba, dtype=np.uint8)
-    premult[..., :3] = np.clip(rgba[..., :3] * a, 0, 255).astype(np.uint8)
-    premult[..., 3] = np.clip(rgba[..., 3], 0, 255).astype(np.uint8)
+    if im.mode != "RGBA":
+        im = im.convert("RGBA")
+    rgba = np.asarray(im, dtype=np.uint8)
+    a16 = rgba[..., 3].astype(np.uint16)
+    premult = np.empty_like(rgba)
+    premult[..., 0] = (rgba[..., 0].astype(np.uint16) * a16 // 255).astype(np.uint8)
+    premult[..., 1] = (rgba[..., 1].astype(np.uint16) * a16 // 255).astype(np.uint8)
+    premult[..., 2] = (rgba[..., 2].astype(np.uint16) * a16 // 255).astype(np.uint8)
+    premult[..., 3] = rgba[..., 3]
     resized = Image.fromarray(premult, "RGBA").resize((nw, nh), resamp)
-    r_arr = np.array(resized, dtype=np.float32)
-    ra = r_arr[..., 3:4]
-    valid = ra[..., 0] > 2
-    out = np.zeros_like(r_arr, dtype=np.uint8)
-    rgb = np.zeros_like(r_arr[..., :3])
-    rgb[valid] = np.clip(r_arr[..., :3][valid] * 255.0 / ra[valid], 0, 255)
-    out[..., :3] = rgb.astype(np.uint8)
-    out[..., 3] = np.where(valid, r_arr[..., 3], 0).astype(np.uint8)
-    return Image.fromarray(out, "RGBA")
+    r_arr = np.asarray(resized, dtype=np.uint8)
+    ra = r_arr[..., 3]
+    # Enforce premultiplied invariant cleanly and swizzle RGBA -> BGRA in one copy
+    bgra = np.empty_like(r_arr)
+    bgra[..., 0] = np.minimum(r_arr[..., 2], ra)
+    bgra[..., 1] = np.minimum(r_arr[..., 1], ra)
+    bgra[..., 2] = np.minimum(r_arr[..., 0], ra)
+    bgra[..., 3] = ra
+    bgra[ra <= 2] = 0
+    return bgra
 
 
-def _make_wilted_rgba(rgba: np.ndarray) -> np.ndarray:
-    out = rgba.copy().astype(np.float32)
-    mask = out[..., 3] > 0
-    out[mask, 0] *= 0.98
-    out[mask, 1] *= 0.82
-    out[mask, 2] *= 0.56
-    return np.clip(out, 0, 255).astype(np.uint8)
+def _make_wilted_bgra(bgra: np.ndarray) -> np.ndarray:
+    out = bgra.copy()
+    # Channel order is BGRA: warm yellowish-brown wilt while preserving premul bounds
+    out[..., 0] = (out[..., 0].astype(np.uint16) * 143 // 255).astype(np.uint8)
+    out[..., 1] = (out[..., 1].astype(np.uint16) * 209 // 255).astype(np.uint8)
+    out[..., 2] = (out[..., 2].astype(np.uint16) * 250 // 255).astype(np.uint8)
+    return out
 
 
 class CatSpriteSet:
@@ -115,7 +135,7 @@ class CatSpriteSet:
         self.christmas_outfit = christmas_outfit
         self.scale = scale
         self.actions: dict[str, list[Bitmap]] = {}
-        self.flipped: dict[str, list[Bitmap]] = {}
+        self.flipped: dict[str, list[Bitmap | None]] = {}
         self.wall_w = 0
         self.wall_paw_r = 0
         self.wall_top_paw_drop = 0
@@ -125,54 +145,81 @@ class CatSpriteSet:
         self.ledge_w = 0
         self._load()
 
-    def _load_raw_action(self, act: str) -> tuple[list[Image.Image], float]:
+    def _action_paths(self, act: str) -> tuple[list[str], float]:
         outfit = "xmas" if self.christmas_outfit else "normal"
         d = asset_path("cats", self.breed, outfit, act)
         extra_mul = 1.0
         if not os.path.isdir(d):
             d = asset_path("base_cat", act)
             extra_mul = 0.65
-        imgs = []
+        paths = []
         if os.path.isdir(d):
             for fn in sorted(os.listdir(d)):
                 if fn.lower().endswith(".png"):
-                    imgs.append(Image.open(os.path.join(d, fn)).convert("RGBA"))
-        if not imgs:
-            imgs.append(Image.new("RGBA", (16, 16), (0, 0, 0, 0)))
-        return imgs, extra_mul
+                    paths.append(os.path.join(d, fn))
+        return paths, extra_mul
+
+    @staticmethod
+    def _scale_path(path: str | None, scale: float) -> Bitmap:
+        if not path or not os.path.isfile(path):
+            return Bitmap(bgra=np.zeros((max(1, int(round(16 * scale))), max(1, int(round(16 * scale))), 4), dtype=np.uint8))
+        with Image.open(path) as im:
+            bgra = _resize_pil_to_premul_bgra(im, scale)
+        return Bitmap(bgra=bgra)
 
     def _load(self):
-        raw_map: dict[str, tuple[list[Image.Image], float]] = {}
-        for act in ACTION_DEFS:
+        drop_paths: list[str] = []
+        drop_mul = 1.0
+        climb_path0: str | None = None
+        idle_path0: str | None = None
+
+        for act, adef in ACTION_DEFS.items():
             if act == "land":
                 continue
-            raw_map[act] = self._load_raw_action(act)
+            paths, extra_mul = self._action_paths(act)
+            if act == "drop":
+                drop_paths, drop_mul = paths, extra_mul
+            elif act == "climb" and paths:
+                climb_path0 = paths[0]
+            elif act == "idle" and paths:
+                idle_path0 = paths[0]
 
-        # land reuses drop[1], climb[0], idle[0]
-        drop_r, drop_m = raw_map["drop"]
-        climb_r, _ = raw_map["climb"]
-        idle_r, _ = raw_map["idle"]
-        raw_map["land"] = ([
-            drop_r[min(1, len(drop_r) - 1)],
-            climb_r[0],
-            idle_r[0],
-        ], drop_m)
-
-        for act, (imgs, extra_mul) in raw_map.items():
-            need = ACTION_DEFS[act]["frames"]
-            bmps = []
+            need = adef["frames"]
             s = self.scale * extra_mul
+            bmps: list[Bitmap] = []
+            # Cache distinct scaled frames within an action if frames repeat paths
+            cache_idx: dict[int, Bitmap] = {}
             for i in range(need):
-                im = imgs[min(i, len(imgs) - 1)]
-                sim = _resize_pil(im, s)
-                bmps.append(Bitmap(np.array(sim)))
+                pi = min(i, len(paths) - 1) if paths else -1
+                if pi in cache_idx:
+                    bmps.append(cache_idx[pi])
+                else:
+                    b = self._scale_path(paths[pi] if pi >= 0 else None, s)
+                    cache_idx[pi] = b
+                    bmps.append(b)
             self.actions[act] = bmps
 
-        for act in ("crawl", "wall", "leap", "ledge", "hiss", "stretch", "groom", "play", "yawn", "loaf", "knead", "scratch", "birdwatch", "roll", "harvest", "fertilize", "splash", "fish"):
-            self.flipped[act] = [b.flip_h() for b in self.actions[act]]
+        # land reuses drop[1], climb[0], idle[0] already loaded & scaled!
+        drop_bmps = self.actions.get("drop") or [Bitmap()]
+        climb_bmps = self.actions.get("climb") or [Bitmap()]
+        idle_bmps = self.actions.get("idle") or [Bitmap()]
+        if abs(drop_mul - 1.0) < 1e-3:
+            self.actions["land"] = [
+                drop_bmps[min(1, len(drop_bmps) - 1)],
+                climb_bmps[0],
+                idle_bmps[0],
+            ]
+        else:
+            s_land = self.scale * drop_mul
+            self.actions["land"] = [
+                drop_bmps[min(1, len(drop_bmps) - 1)],
+                self._scale_path(climb_path0, s_land),
+                self._scale_path(idle_path0, s_land),
+            ]
 
         self.ledge_w = max((b.w for b in self.actions["ledge"]), default=0)
         self._measure_wall_metrics()
+        gc.collect()
 
     def _measure_wall_metrics(self):
         wall_bmps = self.actions.get("wall", [])
@@ -187,7 +234,7 @@ class CatSpriteSet:
             x0 = b.w - max(6, b.w // 8)
             top_y = b.h
             for x in range(x0, b.w):
-                col = b.rgba[:, x, :]
+                col = b.bgra[:, x, :]
                 dark = (col[:, 3] > 8) & (col[:, 0] <= 96) & (col[:, 1] <= 96) & (col[:, 2] <= 96)
                 run = 0
                 for y in range(b.h):
@@ -214,41 +261,48 @@ class CatSpriteSet:
         self.ledge_near_pad = near_pad(self.actions.get("ledge", []), 0)
 
     def frame(self, act: str, idx: int, flip: bool = False) -> Bitmap:
-        lst = self.flipped.get(act) if flip else self.actions.get(act)
-        if not lst:
-            lst = self.actions[act]
-        return lst[max(0, min(idx, len(lst) - 1))]
+        lst = self.actions[act]
+        fi = max(0, min(idx, len(lst) - 1))
+        if not flip or act not in _FLIPPABLE_ACTS:
+            return lst[fi]
+        fl_lst = self.flipped.get(act)
+        if fl_lst is None:
+            fl_lst = [None] * len(lst)
+            self.flipped[act] = fl_lst
+        bmp = fl_lst[fi]
+        if bmp is None:
+            bmp = lst[fi].flip_h()
+            fl_lst[fi] = bmp
+        return bmp
 
 
 class PlantAndDecorAssets:
-    """Scaled plant sprites (8 species x 3 stages), Christmas tree, and comic bubbles."""
+    """Scaled plant sprites (12 species x 3 stages), Christmas tree, and comic bubbles in premultiplied BGRA."""
 
     def __init__(self):
-        self.raw_plants: list[Image.Image] = []
-        self.scaled_plants: list[tuple[np.ndarray, np.ndarray]] = []  # (healthy_rgba, wilted_rgba)
-        self.raw_tree: list[Image.Image] = []
-        self.scaled_tree: list[np.ndarray] = []
-        self.raw_bubbles: dict[str, Image.Image] = {}
+        self.plant_paths: list[str | None] = []
+        self.scaled_plants: list[tuple[np.ndarray, np.ndarray]] = []  # (healthy_premul_bgra, wilted_premul_bgra)
+        self.tree_paths: list[str] = []
+        self.scaled_tree: list[np.ndarray] = []  # premultiplied BGRA
+        self.bubble_paths: dict[str, str] = {}
         self.scaled_bubbles: dict[str, Bitmap] = {}
-        self._load_raw()
+        self._index_paths()
 
-    def _load_raw(self):
-        for i in range(1, NUM_SPECIES * 3 + 1):
-            p = asset_path("plants", f"p{i}.png")
-            if os.path.isfile(p):
-                self.raw_plants.append(Image.open(p).convert("RGBA"))
-            else:
-                self.raw_plants.append(Image.new("RGBA", (8, 8), (0, 0, 0, 0)))
-
-        for i in range(1, 5):
-            p = asset_path("christmas", f"tree_f{i:02d}.png")
-            if os.path.isfile(p):
-                self.raw_tree.append(Image.open(p).convert("RGBA"))
-
-        for kind in ("hiss1", "hiss2", "shock"):
-            p = asset_path("christmas", f"bubble_{kind}.png")
-            if os.path.isfile(p):
-                self.raw_bubbles[kind] = Image.open(p).convert("RGBA")
+    def _index_paths(self):
+        self.plant_paths = [
+            (asset_path("plants", f"p{i}.png") if os.path.isfile(asset_path("plants", f"p{i}.png")) else None)
+            for i in range(1, NUM_SPECIES * 3 + 1)
+        ]
+        self.tree_paths = [
+            asset_path("christmas", f"tree_f{i:02d}.png")
+            for i in range(1, 5)
+            if os.path.isfile(asset_path("christmas", f"tree_f{i:02d}.png"))
+        ]
+        self.bubble_paths = {
+            kind: asset_path("christmas", f"bubble_{kind}.png")
+            for kind in ("hiss1", "hiss2", "shock")
+            if os.path.isfile(asset_path("christmas", f"bubble_{kind}.png"))
+        }
 
     def rebuild(self, plant_scale: float, cat_scale: float, dpi: int) -> int:
         stage_boost = (1.45, 1.15, 1.00)
@@ -256,7 +310,7 @@ class PlantAndDecorAssets:
         tree_boost = (1.85, 2.20, 2.68)
         self.scaled_plants.clear()
         tallest = 0
-        for i, im in enumerate(self.raw_plants):
+        for i, ppath in enumerate(self.plant_paths):
             sp = i // 3
             st = i % 3
             if sp == 8:
@@ -266,26 +320,30 @@ class PlantAndDecorAssets:
             else:
                 boost = stage_boost[st]
             s = plant_scale * boost
-            sim = _resize_pil(im, s)
-            arr = np.array(sim, dtype=np.uint8)
-            wilted = _make_wilted_rgba(arr)
+            if ppath:
+                with Image.open(ppath) as im:
+                    arr = _resize_pil_to_premul_bgra(im, s)
+            else:
+                arr = np.zeros((8, 8, 4), dtype=np.uint8)
+            wilted = _make_wilted_bgra(arr)
             self.scaled_plants.append((arr, wilted))
             tallest = max(tallest, arr.shape[0])
 
         self.scaled_tree.clear()
         tree_scale = plant_scale * 2.15
-        for im in self.raw_tree:
-            sim = _resize_pil(im, tree_scale)
-            arr = np.array(sim, dtype=np.uint8)
+        for tpath in self.tree_paths:
+            with Image.open(tpath) as im:
+                arr = _resize_pil_to_premul_bgra(im, tree_scale)
             self.scaled_tree.append(arr)
             tallest = max(tallest, arr.shape[0])
 
         self.scaled_bubbles.clear()
         b_scale = cat_scale * 0.92
-        for kind, im in self.raw_bubbles.items():
-            sim = _resize_pil(im, b_scale)
-            self.scaled_bubbles[kind] = Bitmap(np.array(sim, dtype=np.uint8))
+        for kind, bpath in self.bubble_paths.items():
+            with Image.open(bpath) as im:
+                arr = _resize_pil_to_premul_bgra(im, b_scale)
+            self.scaled_bubbles[kind] = Bitmap(bgra=arr)
 
         dp = dpi / 96.0
-        # Leave generous sky space above sill for snow & Christmas tree
+        gc.collect()
         return max(int(92 * dp), tallest + int(22 * dp))

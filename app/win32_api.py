@@ -382,11 +382,14 @@ class LayeredSurface:
         self.w = w
         self.h = h
 
-    def push_bytes(self, hwnd, x: int, y: int, w: int, h: int, bgra_bytes: bytes):
+    def push_bytes(self, hwnd, x: int, y: int, w: int, h: int, bgra_bytes):
         self.ensure(w, h)
         if not self.bits.value:
             return
-        ctypes.memmove(self.bits.value, bgra_bytes, len(bgra_bytes))
+        if hasattr(bgra_bytes, "ctypes"):
+            ctypes.memmove(self.bits.value, bgra_bytes.ctypes.data, bgra_bytes.nbytes)
+        else:
+            ctypes.memmove(self.bits.value, bgra_bytes, len(bgra_bytes))
         pt_dst = POINT(int(x), int(y))
         sz = SIZE(int(w), int(h))
         pt_src = POINT(0, 0)

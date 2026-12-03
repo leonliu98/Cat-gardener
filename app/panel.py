@@ -462,6 +462,7 @@ class SettingsPanel:
         self.open_flag = False
         self.hover_id = None
         self.drag_slider = -1
+        self._rgba_cache = None
 
     def _set_slider(self, idx: int, x: int):
         tr = self.slider_tracks[idx]

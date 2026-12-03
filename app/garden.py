@@ -7,7 +7,7 @@ import numpy as np
 from dataclasses import dataclass, field
 from PIL import Image, ImageDraw
 
-from .assets import NUM_SPECIES, PlantAndDecorAssets
+from .assets import NUM_SPECIES, PlantAndDecorAssets, rgba_to_premul_bgra
 from .environment import tint_bgra_inplace
 from .win32_api import get_process_exe_name
 
@@ -218,6 +218,22 @@ class GardenManager:
         self._pond_wake_strength = 0.0
         self._pond_step_acc = 0.0
         self._pond_prev_cat_lx = None
+
+        # Reusable render buffers & sprite/geometry caches (reduce CPU + RAM churn)
+        self._strip_buf: np.ndarray | None = None
+        self._pond_geom_key = None
+        self._pond_xs: np.ndarray | None = None
+        self._pond_edge: np.ndarray | None = None
+        self._pond_ys: np.ndarray | None = None
+        self._lily_cache_key = None
+        self._lily_stamps: list[tuple[float, np.ndarray]] = []
+        self._snow_stamps: dict[int, np.ndarray] = {}
+        self._bit_stamps: dict[int, np.ndarray] = {}
+        self._ff_stamp: np.ndarray | None = None
+        self._ff_stamp_dp = 0.0
+        self._grass_vec = None
+        self._grass_xs_all: np.ndarray | None = None
+        self._grass_bins_x: np.ndarray | None = None
 
     def ensure_garden(self, hwnd: int, now: int, christmas_mode: bool, is_window_fn) -> Garden:
         stale = [k for k, g in self.gardens.items() if not is_window_fn(k) or now - g.last_seen > 3600000]
@@ -558,6 +574,61 @@ class GardenManager:
                 alive_r.append(rp)
         g.ripples = alive_r[-32:]
 
+    def _get_lily_stamps(self, dpi: int, dp: float) -> list[tuple[float, np.ndarray]]:
+        key = dpi
+        if self._lily_cache_key == key and self._lily_stamps:
+            return self._lily_stamps
+        stamps = []
+        for u_pad, has_bloom in ((0.16, False), (0.48, True), (0.81, False)):
+            pw, ph = max(24, int(round(30 * dp))), max(16, int(round(20 * dp)))
+            st = Image.new("RGBA", (pw * 2, ph * 2), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(st)
+            pcx, pcy = pw, ph + 3 * dp
+            rx, ry = 10.5 * dp * 2, 4.0 * dp * 2
+            sd.pieslice([pcx - rx, pcy - ry, pcx + rx, pcy + ry], start=18, end=342, fill=(92, 178, 86, 250), outline=(56, 108, 52, 245), width=max(2, int(round(1.4 * dp * 2))))
+            for ang_v in (0.7, 2.1, 3.8, 5.1):
+                sd.line([pcx, pcy, pcx + math.cos(ang_v) * rx * 0.72, pcy + math.sin(ang_v) * ry * 0.72], fill=(128, 206, 108, 170), width=max(1, int(round(dp * 1.6))))
+            if has_bloom:
+                bx, by = pcx, pcy - 2.6 * dp * 2
+                for dx_p, col_p in (
+                    (-3.2 * dp * 2, (244, 146, 186, 252)),
+                    (3.2 * dp * 2, (244, 146, 186, 252)),
+                    (0.0, (254, 190, 214, 255)),
+                ):
+                    sd.ellipse([bx + dx_p - 3.6 * dp * 2, by - 4.0 * dp * 2, bx + dx_p + 3.6 * dp * 2, by + 2.5 * dp * 2], fill=col_p, outline=(146, 76, 108, 220), width=max(1, int(round(dp * 1.8))))
+                sd.ellipse([bx - 1.5 * dp * 2, by - 2.2 * dp * 2, bx + 1.5 * dp * 2, by + 0.5 * dp * 2], fill=(252, 218, 92, 255))
+            st_sm = st.resize((pw, ph), Image.Resampling.LANCZOS)
+            stamps.append((u_pad, rgba_to_premul_bgra(np.asarray(st_sm))))
+        self._lily_cache_key = key
+        self._lily_stamps = stamps
+        return stamps
+
+    @staticmethod
+    def _draw_aa_ripple_ring(buf: np.ndarray, W: int, H: int, cx: float, cy: float,
+                             rx: float, ry: float, thickness: float, alpha_max: int):
+        x0 = max(0, int(math.floor(cx - rx - 2.0)))
+        x1 = min(W, int(math.ceil(cx + rx + 2.0)))
+        y0 = max(0, int(math.floor(cy - ry - 2.0)))
+        y1 = min(H, int(math.ceil(cy + ry + 2.0)))
+        if x1 <= x0 or y1 <= y0 or rx < 1.0 or ry < 0.8:
+            return
+        xs = (np.arange(x0, x1, dtype=np.float32) - cx)[None, :] / rx
+        ys = (np.arange(y0, y1, dtype=np.float32) - cy)[:, None] / ry
+        r_norm = np.sqrt(xs * xs + ys * ys)
+        ring_half = max(0.10, thickness / max(1.0, ry * 2.0))
+        dist = np.abs(r_norm - 1.0)
+        cov = np.clip(1.0 - dist / (ring_half * 1.45), 0.0, 1.0)
+        a_u8 = np.rint(cov * alpha_max).astype(np.uint16)
+        mask = a_u8 > 8
+        if not np.any(mask):
+            return
+        roi = buf[y0:y1, x0:x1]
+        inv = 255 - a_u8
+        roi[..., 0] = np.minimum(255, (roi[..., 0].astype(np.uint16) * inv // 255) + (255 * a_u8 // 255)).astype(np.uint8)
+        roi[..., 1] = np.minimum(255, (roi[..., 1].astype(np.uint16) * inv // 255) + (253 * a_u8 // 255)).astype(np.uint8)
+        roi[..., 2] = np.minimum(255, (roi[..., 2].astype(np.uint16) * inv // 255) + (240 * a_u8 // 255)).astype(np.uint8)
+        roi[..., 3] = np.minimum(255, np.maximum(roi[..., 3].astype(np.uint16), (roi[..., 3].astype(np.uint16) * inv // 255) + a_u8)).astype(np.uint8)
+
     def _draw_pond(self, buf: np.ndarray, g: Garden, W: int, H: int, dpi: int, lawn: float, snow: bool, time_phase: str = "noon"):
         buf.fill(0)
         dp = dpi / 96.0
@@ -565,15 +636,22 @@ class GardenManager:
         pond_h = max(int(18 * dp), int((24.0 + 10.0 * lawn) * dp))
         y_bot = H - bottom_inset
         y_top = max(2, y_bot - pond_h)
-
-        # Edge feathering so the pond sits seamlessly onto any window title bar
-        edge_w = max(8.0, 22.0 * dp)
-        xs = np.arange(W, dtype=np.float32)
-        edge = np.clip(np.minimum(xs / edge_w, (W - 1 - xs) / edge_w), 0.0, 1.0)
-
-        # Pure sunlit pond water wave + cat wake wave perturbation (NO green top stripe!)
         y0_slice = max(0, int(y_top - int(7 * dp)))
-        ys = np.arange(y0_slice, H, dtype=np.float32)[:, None]
+
+        geom_key = (W, H, dpi, y0_slice)
+        if self._pond_geom_key != geom_key or self._pond_xs is None:
+            xs = np.arange(W, dtype=np.float32)
+            edge_w = max(8.0, 22.0 * dp)
+            edge = np.clip(np.minimum(xs / edge_w, (W - 1 - xs) / edge_w), 0.0, 1.0)
+            ys = np.arange(y0_slice, H, dtype=np.float32)[:, None]
+            self._pond_geom_key = geom_key
+            self._pond_xs = xs
+            self._pond_edge = edge
+            self._pond_ys = ys
+        xs = self._pond_xs
+        edge = self._pond_edge
+        ys = self._pond_ys
+
         if len(ys) > 0:
             wave_y = y_top + np.sin(xs * 0.045 + self.sway_t * 2.2) * (1.1 * dp) + np.cos(xs * 0.09 - self.sway_t * 1.5) * (0.5 * dp)
             if self._pond_wake_strength > 0.02 and 0.0 <= self._pond_wake_x <= W:
@@ -582,25 +660,23 @@ class GardenManager:
                 wake_bump = (2.6 * dp * self._pond_wake_strength) * np.exp(-(dx_w * dx_w) / (2.0 * sigma_w * sigma_w)) * np.cos(dx_w / max(2.0, 5.5 * dp) - self.sway_t * 10.5)
                 wave_y = wave_y + wake_bump
 
-            in_water = ys >= wave_y[None, :]
-            depth_k = np.clip((ys - wave_y[None, :]) / max(1.0, float(pond_h)), 0.0, 1.0)
+            w_row = wave_y[None, :]
+            in_water = ys >= w_row
+            depth_k = np.clip((ys - w_row) / max(1.0, float(pond_h)), 0.0, 1.0)
 
             if snow:
                 wr = 116.0 - 38.0 * depth_k
                 wg = 192.0 - 52.0 * depth_k
                 wb = 232.0 - 32.0 * depth_k
             elif time_phase == "dusk":
-                # Sunset coral-teal pond surface reflection
                 wr = 138.0 - 66.0 * depth_k
                 wg = 178.0 - 52.0 * depth_k
                 wb = 212.0 - 38.0 * depth_k
             elif time_phase == "dawn":
-                # Dewy peach-cerulean morning water
                 wr = 112.0 - 44.0 * depth_k
                 wg = 202.0 - 54.0 * depth_k
                 wb = 226.0 - 36.0 * depth_k
             elif time_phase == "night":
-                # Moonlit indigo pond (paired with subtle night grading)
                 wr = 76.0 - 32.0 * depth_k
                 wg = 152.0 - 46.0 * depth_k
                 wb = 218.0 - 38.0 * depth_k
@@ -609,8 +685,7 @@ class GardenManager:
                 wg = 204.0 - 56.0 * depth_k
                 wb = 218.0 - 42.0 * depth_k
 
-            # Sparkling translucent meniscus crest right at water's top surface
-            crest = (ys >= wave_y[None, :]) & (ys < wave_y[None, :] + 2.0 * dp)
+            crest = in_water & (ys < w_row + 2.0 * dp)
             if time_phase == "dusk":
                 cr, cg, cb = 248.0, 224.0, 186.0
             elif time_phase == "dawn":
@@ -624,41 +699,29 @@ class GardenManager:
             wb = np.where(crest, cb, wb)
 
             alpha_w = np.where(in_water, np.where(crest, 236.0, 214.0) * edge[None, :], 0.0)
-            a_f = (alpha_w / 255.0)
-            buf[y0_slice:H, :, 0] = np.clip(wb * a_f, 0, 255).astype(np.uint8)
-            buf[y0_slice:H, :, 1] = np.clip(wg * a_f, 0, 255).astype(np.uint8)
-            buf[y0_slice:H, :, 2] = np.clip(wr * a_f, 0, 255).astype(np.uint8)
-            buf[y0_slice:H, :, 3] = np.clip(alpha_w, 0, 255).astype(np.uint8)
+            a_f = alpha_w * (1.0 / 255.0)
+            sub_b = buf[y0_slice:H]
+            sub_b[..., 0] = (wb * a_f).astype(np.uint8)
+            sub_b[..., 1] = (wg * a_f).astype(np.uint8)
+            sub_b[..., 2] = (wr * a_f).astype(np.uint8)
+            sub_b[..., 3] = alpha_w.astype(np.uint8)
 
-        # Render anti-aliased lily pads, multi-petal lotuses, S-curve spine-wave fish & ripples
-        ov_h = H - y0_slice
-        if ov_h <= 4 or W <= 16:
+        if H - y0_slice <= 4 or W <= 16:
             return
-        ov = Image.new("RGBA", (W, ov_h), (0, 0, 0, 0))
 
-        # 1) Anti-aliased double-ring perspective surface wake ripples (drawn under floating pads)
-        dr_ov = ImageDraw.Draw(ov)
+        # 1) Direct anti-aliased surface wake ripples (zero full-width overlay buffer)
+        r_thick = max(1.0, 1.3 * dp)
         for rp in g.ripples:
             a = int(215 * min(1.0, rp.life / max(0.01, rp.max_life)))
             if a <= 12:
                 continue
             rx = max(2.0, rp.r)
             ry = max(1.0, rp.r * 0.34)
-            rcy = rp.y - y0_slice
-            dr_ov.ellipse(
-                [rp.x - rx, rcy - ry, rp.x + rx, rcy + ry],
-                outline=(240, 253, 255, a),
-                width=max(1, int(round(1.3 * dp))),
-            )
+            self._draw_aa_ripple_ring(buf, W, H, rp.x, rp.y, rx, ry, r_thick, a)
             if rx > 6.0 * dp:
-                irx, iry = rx * 0.58, ry * 0.58
-                dr_ov.ellipse(
-                    [rp.x - irx, rcy - iry, rp.x + irx, rcy + iry],
-                    outline=(226, 248, 255, int(a * 0.55)),
-                    width=max(1, int(round(dp))),
-                )
+                self._draw_aa_ripple_ring(buf, W, H, rp.x, rp.y, rx * 0.58, ry * 0.58, max(1.0, dp), int(a * 0.55))
 
-        # 2) Procedural spine-wave fish stamps (continuous U-turn face projection — zero jump on turn!)
+        # 2) Procedural spine-wave fish stamps composited directly onto pond buffer
         fish_pal = (
             ((246, 114, 52), (252, 198, 78), (252, 176, 110)),   # Coral goldfish
             ((74, 174, 232), (176, 234, 255), (146, 216, 248)),  # Azure killifish
@@ -674,31 +737,34 @@ class GardenManager:
             (-0.62, 0.26),
             (-0.76, 0.22),
         )
+        sw, sh = max(28, int(round(32 * dp))), max(18, int(round(20 * dp)))
+        ink = (36, 58, 88, 225)
+        fin_ink = (48, 76, 108, 185)
+        lw = max(2, int(round(1.0 * dp * 2)))
+        scx, scy = float(sw), float(sh)
+
         for f in g.fishes:
             if f.caught > 0.0:
                 continue
             cx = self.left_pad + f.u * self.band_w
-            cy = (y_top + 4.0 * dp + f.depth * max(4.0, (pond_h - 8.0 * dp))) - y0_slice
             if cx < 10 * dp or cx > W - 10 * dp:
                 continue
+            cy = y_top + 4.0 * dp + f.depth * max(4.0, (pond_h - 8.0 * dp))
             c_body, c_fin, c_hi = fish_pal[f.kind % len(fish_pal)]
-            # Signed f.face passes continuously through 0 so U-turns shrink smoothly into center without popping!
             proj = max(-1.0, min(1.0, f.face))
             abs_p = abs(proj)
             body_l = 12.5 * dp * proj
             body_h = 3.2 * dp
             amp = (2.3 if f.scared > 0.0 else 1.55) * dp
 
-            sw, sh = max(28, int(round(32 * dp))), max(18, int(round(20 * dp)))
             st = Image.new("RGBA", (sw * 2, sh * 2), (0, 0, 0, 0))
             sd = ImageDraw.Draw(st)
-            scx, scy = float(sw), float(sh)
 
             spine_pts = []
             for idx_s, (s_pos, r_w) in enumerate(spine_prof):
-                k = idx_s / float(len(spine_prof) - 1)
+                k_s = idx_s / float(len(spine_prof) - 1)
                 x_loc = scx + s_pos * body_l * 2.0
-                y_wave = amp * 2.0 * (k ** 1.45) * math.sin(f.tail_phase - 3.3 * k)
+                y_wave = amp * 2.0 * (k_s ** 1.45) * math.sin(f.tail_phase - 3.3 * k_s)
                 spine_pts.append((x_loc, scy + y_wave, r_w * body_h * 2.0))
 
             upper = [(x_s, y_s - r_s) for x_s, y_s, r_s in spine_pts]
@@ -728,14 +794,11 @@ class GardenManager:
                 (px_g - 1.5 * dp * proj * 2.0, py_g + pr_g * 0.75),
             ]
 
-            ink = (36, 58, 88, 225)
-            fin_ink = (48, 76, 108, 185)
-            lw = max(2, int(round(1.0 * dp * 2)))
             sd.polygon(tail_poly, fill=c_fin + (242,), outline=fin_ink, width=max(1, lw - 1))
             sd.polygon(pec_poly, fill=c_fin + (225,), outline=fin_ink, width=max(1, lw - 1))
             sd.polygon(body_poly, fill=c_body + (248,), outline=ink, width=lw)
 
-            mx, my, mr = spine_pts[2]
+            mx, my, _ = spine_pts[2]
             if f.kind == 3:
                 rx_m = max(1.6, 3.2 * dp * abs_p * 2.0)
                 ry_m = max(1.6, 2.0 * dp * 2.0)
@@ -752,42 +815,15 @@ class GardenManager:
                 sd.ellipse([ex - er, ey - er, ex + er, ey + er], fill=(22, 24, 30, 255))
 
             st_sm = st.resize((sw, sh), Image.Resampling.LANCZOS)
-            ov.alpha_composite(st_sm, (int(round(cx - sw * 0.5)), int(round(cy - sh * 0.5))))
+            fish_bgra = rgba_to_premul_bgra(np.asarray(st_sm))
+            self._blit_premul_bgra(buf, fish_bgra, int(round(cx - sw * 0.5)), int(round(cy - sh * 0.5)))
 
-        # 3) Floating notched lily pads & pink lotus blossoms resting on water surface
-        for u_pad, has_bloom in ((0.16, False), (0.48, True), (0.81, False)):
+        # 3) Pre-cached lily pads & lotus blossoms
+        pad_cy = y_top + pond_h * 0.28
+        for u_pad, pad_bgra in self._get_lily_stamps(dpi, dp):
+            ph, pw = pad_bgra.shape[:2]
             cx = self.left_pad + u_pad * self.band_w + math.sin(self.sway_t * 1.3 + u_pad * 5.0) * 2.0 * dp
-            cy = (y_top + pond_h * 0.28) - y0_slice
-            pw, ph = max(24, int(round(30 * dp))), max(16, int(round(20 * dp)))
-            st = Image.new("RGBA", (pw * 2, ph * 2), (0, 0, 0, 0))
-            sd = ImageDraw.Draw(st)
-            pcx, pcy = pw, ph + 3 * dp
-            rx, ry = 10.5 * dp * 2, 4.0 * dp * 2
-            sd.pieslice([pcx - rx, pcy - ry, pcx + rx, pcy + ry], start=18, end=342, fill=(92, 178, 86, 250), outline=(56, 108, 52, 245), width=max(2, int(round(1.4 * dp * 2))))
-            for ang_v in (0.7, 2.1, 3.8, 5.1):
-                sd.line([pcx, pcy, pcx + math.cos(ang_v) * rx * 0.72, pcy + math.sin(ang_v) * ry * 0.72], fill=(128, 206, 108, 170), width=max(1, int(round(dp * 1.6))))
-            if has_bloom:
-                bx, by = pcx, pcy - 2.6 * dp * 2
-                for dx_p, tilt_p, col_p in (
-                    (-3.2 * dp * 2, 0.3, (244, 146, 186, 252)),
-                    (3.2 * dp * 2, -0.3, (244, 146, 186, 252)),
-                    (0.0, 0.0, (254, 190, 214, 255)),
-                ):
-                    sd.ellipse([bx + dx_p - 3.6 * dp * 2, by - 4.0 * dp * 2, bx + dx_p + 3.6 * dp * 2, by + 2.5 * dp * 2], fill=col_p, outline=(146, 76, 108, 220), width=max(1, int(round(dp * 1.8))))
-                sd.ellipse([bx - 1.5 * dp * 2, by - 2.2 * dp * 2, bx + 1.5 * dp * 2, by + 0.5 * dp * 2], fill=(252, 218, 92, 255))
-            st_sm = st.resize((pw, ph), Image.Resampling.LANCZOS)
-            ov.alpha_composite(st_sm, (int(round(cx - pw * 0.5)), int(round(cy - ph * 0.5 - 1.5 * dp))))
-
-        # Blend ov (straight RGBA) cleanly onto buf[y0_slice:H] (premultiplied BGRA)
-        ov_arr = np.array(ov, dtype=np.float32)
-        oa = ov_arr[..., 3:4] / 255.0
-        dst = buf[y0_slice:H].astype(np.float32)
-        inv = 1.0 - oa
-        # Premultiplied over: dst_rgb * (1 - oa) + src_rgb * oa (RGB -> BGR for BGRA buf)
-        buf[y0_slice:H, :, 0] = np.clip(dst[:, :, 0] * inv[..., 0] + ov_arr[:, :, 2] * oa[..., 0], 0, 255).astype(np.uint8)
-        buf[y0_slice:H, :, 1] = np.clip(dst[:, :, 1] * inv[..., 0] + ov_arr[:, :, 1] * oa[..., 0], 0, 255).astype(np.uint8)
-        buf[y0_slice:H, :, 2] = np.clip(dst[:, :, 2] * inv[..., 0] + ov_arr[:, :, 0] * oa[..., 0], 0, 255).astype(np.uint8)
-        buf[y0_slice:H, :, 3] = np.clip(dst[:, :, 3] * inv[..., 0] + ov_arr[:, :, 3], 0, 255).astype(np.uint8)
+            self._blit_premul_bgra(buf, pad_bgra, int(round(cx - pw * 0.5)), int(round(pad_cy - ph * 0.5 - 1.5 * dp)))
 
     def spawn_splash(self, x: float, y: float, n: int):
         for _ in range(n):
@@ -1111,6 +1147,40 @@ class GardenManager:
         self._mound_heights = top_ys
         self._tufts = tufts
 
+        # Precompute vectorized grass arrays for <1ms frame rendering
+        n_t = len(tufts)
+        if n_t > 0:
+            bx_a = np.array([t[0] for t in tufts], dtype=np.float32)
+            by_a = np.array([t[1] for t in tufts], dtype=np.float32)
+            bh_a = np.array([t[2] for t in tufts], dtype=np.float32)
+            ln_a = np.array([t[3] for t in tufts], dtype=np.float32)
+            col_a = np.array([t[5] for t in tufts], dtype=np.float32)  # (N, 3) BGR! Wait tuples in tufts were (cr, cg, cb) R,G,B or B,G,R?
+            ed_a = np.array([t[6] for t in tufts], dtype=np.float32)
+            ph_a = np.array([t[7] for t in tufts], dtype=np.float32)
+            n_bins = max(16, (W + 2) // 3)
+            bin_a = np.clip((bx_a // 3.0).astype(np.int32), 0, n_bins - 1)
+
+            steps_k = max(18, min(30, int(round((10.0 + 20.0 * lawn) * dp * 1.15))))
+            t_vec = np.linspace(0.0, 1.0, steps_k, dtype=np.float32)
+            glow = (0.55 + 0.45 * t_vec)[None, :]  # (1, K)
+            a255 = np.rint(255.0 * ed_a).astype(np.int32)
+            a_col = np.broadcast_to(a255[:, None], (n_t, steps_k))
+            # Match original channel formula cleanly: tuples in tufts are (cr, cg, cb) = RGB -> BGRA buf[0]=B, buf[1]=G, buf[2]=R
+            b_u = (np.clip(col_a[:, 2:3] * glow + 12.0, 0, 255).astype(np.int32) * a255[:, None] // 255).astype(np.uint8)
+            g_u = (np.clip(col_a[:, 1:2] * glow + 18.0, 0, 255).astype(np.int32) * a255[:, None] // 255).astype(np.uint8)
+            r_u = (np.clip(col_a[:, 0:1] * glow + 16.0, 0, 255).astype(np.int32) * a255[:, None] // 255).astype(np.uint8)
+            bgra_lut = np.stack([b_u, g_u, r_u, a_col.astype(np.uint8)], axis=-1)
+
+            self._grass_vec = (
+                bx_a, by_a, bh_a, ln_a, ph_a, bin_a,
+                t_vec[None, :], (t_vec ** 1.65)[None, :], (t_vec ** 1.18)[None, :],
+                bgra_lut,
+            )
+        else:
+            self._grass_vec = None
+        self._grass_xs_all = np.arange(W, dtype=np.float32)
+        self._grass_bins_x = np.clip((self._grass_xs_all // 3).astype(np.int32), 0, max(15, (W + 2) // 3 - 1))
+
     def _update_grass_ripples(self, dt: float, W: int, dpi: int, cat_lx: float | None, cat_moving: bool):
         """Simulate persistent crushed-grass trail under cat's footsteps that slowly springs back up."""
         dp = dpi / 96.0
@@ -1173,79 +1243,66 @@ class GardenManager:
         buf[:] = self._mound_base
         dp = dpi / 96.0
 
-        # Apply foot depression to the taller moss base where the cat is standing/just walked
+        # Apply foot depression cleanly in vectorized column shift groups
         n_bins = len(self._crush_trail)
         rad_px = max(1, int(round(20 * dp)))
-        xs_all = np.arange(W, dtype=np.int32)
-        bins_x = np.clip(xs_all // 3, 0, n_bins - 1)
+        xs_all = self._grass_xs_all
+        bins_x = self._grass_bins_x if len(self._grass_bins_x) == W else np.clip((xs_all // 3).astype(np.int32), 0, n_bins - 1)
         crush_map = self._crush_trail[bins_x]
         if cat_lx is not None and -24 * dp <= cat_lx <= W + 24 * dp:
             d_paw = np.abs(xs_all - cat_lx) / max(1.0, float(rad_px))
             paw_crush = np.maximum(0.0, 1.0 - d_paw * d_paw) ** 1.35
             crush_map = np.maximum(crush_map, paw_crush)
-        press_arr = np.round(crush_map * (2.6 + 3.4 * lawn) * dp).astype(np.int32)
-        for dx in np.where(press_arr > 0)[0]:
-            sh = int(press_arr[dx])
-            if 0 < sh < H - 1:
-                buf[sh:, dx] = buf[:-sh, dx]
-                buf[:sh, dx] = 0
+        press_arr = np.rint(crush_map * (2.6 + 3.4 * lawn) * dp).astype(np.int32)
+        if np.any(press_arr > 0):
+            nz = np.flatnonzero(press_arr > 0)
+            for sh in np.unique(press_arr[nz]):
+                if 0 < sh < H - 1:
+                    cols = nz[press_arr[nz] == sh]
+                    buf[sh:, cols] = buf[:-sh, cols]
+                    buf[:sh, cols] = 0
 
-        # Draw taller fine grass blades with vivid bending/lying flat along crushed footsteps!
-        part_rad = 26.0 * dp
-        for bx, by_base, bh, nat_lean, thick, (cr, cg, cb), ed, ph in self._tufts:
-            bin_i = min(n_bins - 1, max(0, int(bx // 3)))
-            rip = float(self._ripple_disp[bin_i])
-            trail_c = float(self._crush_trail[bin_i])
-            trail_d = float(self._crush_dir[bin_i])
+        if not self._grass_vec:
+            return
+        bx_a, by_a, bh_a, ln_a, ph_a, bin_a, t_vec, t_pow_norm, t_pow_flat, bgra_lut = self._grass_vec
+        bin_idx = np.minimum(n_bins - 1, bin_a)
+        rip = self._ripple_disp[bin_idx]
+        trail_c = self._crush_trail[bin_idx]
+        trail_d = self._crush_dir[bin_idx]
 
-            breeze = 0.85 * dp * math.sin(self.sway_t * 2.0 + ph) * (1.0 - 0.7 * trail_c)
-            inst_c = 0.0
-            inst_push = 0.0
-            if cat_lx is not None:
-                dist = bx - cat_lx
-                ad = abs(dist)
-                if ad < part_rad:
-                    u = 1.0 - ad / part_rad
-                    inst_c = u * u
-                    sign = 1.0 if dist >= 0 else -1.0
-                    inst_push = sign * (10.0 + 9.0 * lawn) * dp * (u * (1.15 - 0.25 * u))
+        breeze = 0.85 * dp * np.sin(self.sway_t * 2.0 + ph_a) * (1.0 - 0.7 * trail_c)
+        if cat_lx is not None:
+            part_rad = 26.0 * dp
+            dist = bx_a - float(cat_lx)
+            ad = np.abs(dist)
+            in_rad = ad < part_rad
+            u = np.where(in_rad, 1.0 - ad / part_rad, 0.0)
+            inst_c = u * u
+            sign = np.where(dist >= 0.0, 1.0, -1.0)
+            inst_push = sign * (10.0 + 9.0 * lawn) * dp * (u * (1.15 - 0.25 * u))
+        else:
+            inst_c = np.zeros_like(bx_a)
+            inst_push = np.zeros_like(bx_a)
 
-            flat = min(1.0, max(inst_c, trail_c))
-            # Tall grass pressed flat loses height cleanly while sweeping steeply sideways
-            crush = max(0.30, 1.0 - 0.66 * flat)
-            trail_push = trail_d * (14.0 + 13.0 * lawn) * dp * trail_c
-            total_push = inst_push if abs(inst_push) >= abs(trail_push) else trail_push
+        flat = np.minimum(1.0, np.maximum(inst_c, trail_c))
+        crush = np.maximum(0.30, 1.0 - 0.66 * flat)
+        trail_push = trail_d * (14.0 + 13.0 * lawn) * dp * trail_c
+        total_push = np.where(np.abs(inst_push) >= np.abs(trail_push), inst_push, trail_push)
 
-            rip_bend = rip * 0.45
-            eff_h = max(1.8, bh * crush - max(0.0, rip) * 0.28)
-            eff_lean = nat_lean * (1.0 - 0.4 * flat) + breeze + total_push + (rip_bend if nat_lean >= 0 else -rip_bend)
-            steps = max(4, int(round(eff_h * 1.35)))
-            a255 = int(255 * ed)
+        rip_bend = np.where(ln_a >= 0.0, rip * 0.45, -rip * 0.45)
+        eff_h = np.maximum(1.8, bh_a * crush - np.maximum(0.0, rip) * 0.28)
+        eff_lean = ln_a * (1.0 - 0.4 * flat) + breeze + total_push + rip_bend
 
-            prev_px = None
-            bend_pow = 1.18 if flat > 0.35 else 1.65
-            for j in range(steps):
-                t = j / max(1, steps - 1)
-                py = int(round(by_base - j * (eff_h / steps)))
-                if py < 1 or py >= H:
-                    continue
-                px = int(round(bx + eff_lean * (t ** bend_pow)))
-                if px < 0 or px >= W:
-                    continue
-                glow = 0.55 + 0.45 * t
-                B = int(min(255, cb * glow + 12)) * a255 // 255
-                G = int(min(255, cg * glow + 18)) * a255 // 255
-                R = int(min(255, cr * glow + 16)) * a255 // 255
-                x_lo, x_hi = px, px
-                if prev_px is not None and abs(px - prev_px) > 1:
-                    x_lo = min(px, prev_px)
-                    x_hi = max(px, prev_px)
-                prev_px = px
-                for tx in range(max(0, x_lo), min(W, x_hi + 1)):
-                    buf[py, tx, 0] = B
-                    buf[py, tx, 1] = G
-                    buf[py, tx, 2] = R
-                    buf[py, tx, 3] = max(buf[py, tx, 3], a255)
+        t_pow = np.where((flat > 0.35)[:, None], t_pow_flat, t_pow_norm)
+        px = np.rint(bx_a[:, None] + eff_lean[:, None] * t_pow).astype(np.int32)
+        py = np.rint(by_a[:, None] - eff_h[:, None] * t_vec).astype(np.int32)
+
+        valid = (py >= 1) & (py < H) & (px >= 0) & (px < W)
+        py_v = py[valid]
+        px_v = px[valid]
+        col_v = bgra_lut[valid]
+        buf[py_v, px_v, :3] = col_v[:, :3]
+        buf[py_v, px_v, 3] = np.maximum(buf[py_v, px_v, 3], col_v[:, 3])
 
     def render_strip(self, g: Garden, W: int, H: int, dpi: int, lawn: float,
                      christmas_tree: bool, snow_enabled: bool, dt: float,
@@ -1254,7 +1311,7 @@ class GardenManager:
                      cat_on_sill: bool = False, cat_moving: bool = False,
                      pond_mode: bool = False,
                      time_phase: str = "noon", weather: str = "auto",
-                     fade_k: float = 1.0) -> bytes:
+                     fade_k: float = 1.0, as_array: bool = False) -> bytes | np.ndarray:
         self.sway_t += dt
         self.tree_t += dt
         self.weather_t += dt
@@ -1269,8 +1326,10 @@ class GardenManager:
             for p in g.plants:
                 p.water = min(1.0, p.water + 0.016 * dt)
 
-        # Canvas is premultiplied BGRA
-        buf = np.empty((H, W, 4), dtype=np.uint8)
+        # Reuse pre-allocated premultiplied BGRA buffer across frames
+        if self._strip_buf is None or self._strip_buf.shape != (H, W, 4):
+            self._strip_buf = np.empty((H, W, 4), dtype=np.uint8)
+        buf = self._strip_buf
         cat_lx = (cat_x - self.g_x0) if cat_on_sill else None
         if pond_mode:
             w_dip = int(W * 96 / max(1, dpi))
@@ -1283,11 +1342,11 @@ class GardenManager:
         # 1) Christmas Tree sitting on the right side of the sill (before buttons)
         if christmas_tree and self.assets.scaled_tree:
             tf = int(self.tree_t * 2.2) % len(self.assets.scaled_tree)
-            tree_rgba = self.assets.scaled_tree[tf]
-            th, tw = tree_rgba.shape[:2]
+            tree_bgra = self.assets.scaled_tree[tf]
+            th, tw = tree_bgra.shape[:2]
             tx = max(self.left_pad, W - int(116 * dp) - tw // 2 - int(18 * dp))
             ty = H - bottom_inset - th + int(2 * dp)
-            self._blit_rgba_over_bgra(buf, tree_rgba, tx, ty, shine=0.0)
+            self._blit_premul_bgra(buf, tree_bgra, tx, ty, shine=0.0)
 
         # 2) Plants / wheat / fruit trees (hidden in pond mode so pond stays clear for fishing!)
         if not pond_mode:
@@ -1305,6 +1364,7 @@ class GardenManager:
                     nw = max(1, int(round(bm.shape[1] * s)))
                     nh = max(1, int(round(bm.shape[0] * s)))
                     bm = np.array(Image.fromarray(bm).resize((nw, nh), Image.Resampling.BILINEAR), dtype=np.uint8)
+                    bm[..., :3] = np.minimum(bm[..., :3], bm[..., 3:4])
 
                 cx = self.left_pad + int(p.u * self.band_w)
                 dx = cx - bm.shape[1] // 2
@@ -1315,7 +1375,7 @@ class GardenManager:
                 shine = max(wet_boost, (0.14 + 0.08 * math.sin(self.sway_t * 4.0 + phase)) if p.fert > 0.0 else 0.0)
                 self._blit_plant_sway(buf, bm, dx, dy, phase, shine, dp, shake=shaking)
 
-        # 2.5) Atmospheric time-of-day & overcast grading (before luminous/weather overlays)
+        # 2.5) Fast LUT atmospheric time-of-day & overcast grading (before luminous/weather overlays)
         tint_bgra_inplace(buf, time_phase, eff_weather)
 
         # 2.8) Evening fireflies (twinkle gently over plants & pond at night)
@@ -1342,111 +1402,136 @@ class GardenManager:
                 self._draw_harvest_drops(buf, W, H)
 
         if fade_k < 0.999:
-            k = max(0.0, min(1.0, fade_k))
-            buf = (buf.astype(np.float32) * k).astype(np.uint8)
+            k_i = max(0, min(255, int(round(fade_k * 255.0))))
+            buf[:] = ((buf.astype(np.uint16) * k_i) // 255).astype(np.uint8)
 
-        return buf.tobytes()
+        return buf if as_array else buf.tobytes()
 
     @staticmethod
-    def _blit_rgba_over_bgra(dst_bgra: np.ndarray, src_rgba: np.ndarray, dx: int, dy: int, shine: float = 0.0):
+    def _blit_premul_bgra(dst_bgra: np.ndarray, src_bgra: np.ndarray, dx: int, dy: int, shine: float = 0.0):
         H, W = dst_bgra.shape[:2]
-        sh, sw = src_rgba.shape[:2]
+        sh, sw = src_bgra.shape[:2]
         x0, y0 = max(0, dx), max(0, dy)
         x1, y1 = min(W, dx + sw), min(H, dy + sh)
         if x1 <= x0 or y1 <= y0:
             return
-        sub = src_rgba[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
-        a = sub[..., 3:4].astype(np.float32) / 255.0
-        m = a[..., 0] > 0.02
-        if not np.any(m):
+        sub = src_bgra[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
+        a = sub[..., 3:4]
+        if not np.any(a > 2):
             return
-        roi = dst_bgra[y0:y1, x0:x1].astype(np.float32)
-        sr = sub[..., 0:1].astype(np.float32)
-        sg = sub[..., 1:2].astype(np.float32)
-        sb = sub[..., 2:3].astype(np.float32)
+        roi = dst_bgra[y0:y1, x0:x1]
+        inv = (255 - a).astype(np.uint16)
         if shine > 0.01:
-            sr = sr + (255.0 - sr) * shine
-            sg = sg + (255.0 - sg) * shine
-            sb = sb + (255.0 - sb) * shine
-        # Premultiplied over
-        inv = 1.0 - a
-        roi[..., 0:1] = sb * a + roi[..., 0:1] * inv
-        roi[..., 1:2] = sg * a + roi[..., 1:2] * inv
-        roi[..., 2:3] = sr * a + roi[..., 2:3] * inv
-        roi[..., 3:4] = a * 255.0 + roi[..., 3:4] * inv
-        dst_bgra[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
+            sh_i = min(255, int(round(shine * 255.0)))
+            src = sub.astype(np.uint16)
+            a16 = src[..., 3:4]
+            # Highlight towards opaque white scaled cleanly by premultiplied alpha
+            src[..., :3] = np.minimum(a16, src[..., :3] + ((a16 - src[..., :3]) * sh_i) // 255)
+            roi[:] = ((roi.astype(np.uint16) * inv) // 255 + src).astype(np.uint8)
+        else:
+            roi[:] = ((roi.astype(np.uint16) * inv) // 255 + sub).astype(np.uint8)
 
-    def _blit_plant_sway(self, dst_bgra: np.ndarray, src_rgba: np.ndarray, dx: int, dy: int,
+    def has_active_fx(self) -> bool:
+        return bool(
+            self.bits or self.harvest_drops or self._pond_wake_strength > 0.03
+            or np.any(self._crush_trail > 0.03)
+            or np.any(np.abs(self._ripple_disp) > 0.08)
+        )
+
+    def _blit_plant_sway(self, dst_bgra: np.ndarray, src_bgra: np.ndarray, dx: int, dy: int,
                          phase: float, shine: float, dp: float, shake: float = 0.0):
         H, W = dst_bgra.shape[:2]
-        bh, bw = src_rgba.shape[:2]
+        bh, bw = src_bgra.shape[:2]
+        sy0 = max(0, -dy)
+        sy1 = min(bh, H - dy)
+        if sy1 <= sy0 or bw <= 0:
+            return
+        vis_h = sy1 - sy0
+        y_idx = np.arange(sy0, sy1, dtype=np.float32)
+        k = (bh - 1 - y_idx) / float(bh - 1) if bh > 1 else np.zeros(vis_h, dtype=np.float32)
         gust = 3.2 + 1.7 * math.sin(self.sway_t * 0.75 + phase * 1.9)
-        for y in range(bh):
-            ty = dy + y
-            if ty < 0 or ty >= H:
-                continue
-            k = (bh - 1 - y) / (bh - 1) if bh > 1 else 0.0
-            sh_x = shake * 4.2 * dp * k * math.sin(self.sway_t * 36.0 + y * 0.12) if shake > 0.0 else 0.0
-            off = int(round(
-                gust * dp * k * k * math.sin(self.sway_t * 2.2 + phase + k * 0.9)
-                + 0.55 * dp * k * math.sin(self.sway_t * 6.1 + phase * 2.2 + y * 0.35)
-                + sh_x
-            ))
-            sx0 = max(0, -(dx + off))
-            sx1 = min(bw, W - (dx + off))
-            if sx1 <= sx0:
-                continue
-            row_src = src_rgba[y, sx0:sx1]
-            a = row_src[:, 3:4].astype(np.float32) / 255.0
-            tx0, tx1 = dx + off + sx0, dx + off + sx1
-            roi = dst_bgra[ty, tx0:tx1].astype(np.float32)
-            sr = row_src[:, 0:1].astype(np.float32)
-            sg = row_src[:, 1:2].astype(np.float32)
-            sb = row_src[:, 2:3].astype(np.float32)
-            if shine > 0.01:
-                sr = sr + (255.0 - sr) * shine
-                sg = sg + (255.0 - sg) * shine
-                sb = sb + (255.0 - sb) * shine
-            inv = 1.0 - a
-            roi[:, 0:1] = sb * a + roi[:, 0:1] * inv
-            roi[:, 1:2] = sg * a + roi[:, 1:2] * inv
-            roi[:, 2:3] = sr * a + roi[:, 2:3] * inv
-            roi[:, 3:4] = a * 255.0 + roi[:, 3:4] * inv
-            dst_bgra[ty, tx0:tx1] = np.clip(roi, 0, 255).astype(np.uint8)
+        sway = (
+            gust * dp * k * k * np.sin(self.sway_t * 2.2 + phase + k * 0.9)
+            + 0.55 * dp * k * np.sin(self.sway_t * 6.1 + phase * 2.2 + y_idx * 0.35)
+        )
+        if shake > 0.0:
+            sway = sway + shake * 4.2 * dp * k * np.sin(self.sway_t * 36.0 + y_idx * 0.12)
+        offs = np.rint(sway).astype(np.int32)
+
+        tx0 = max(0, dx + int(offs.min()))
+        tx1 = min(W, dx + bw + int(offs.max()))
+        if tx1 <= tx0:
+            return
+        box_w = tx1 - tx0
+        cols = np.arange(tx0, tx1, dtype=np.int32)[None, :] - (dx + offs[:, None])
+        valid = (cols >= 0) & (cols < bw)
+        cols_c = np.minimum(bw - 1, np.maximum(0, cols))
+        row_idx = np.arange(sy0, sy1, dtype=np.int32)[:, None]
+        shifted = src_bgra[row_idx, cols_c]
+        if not np.all(valid):
+            shifted[~valid] = 0
+        self._blit_premul_bgra(dst_bgra, shifted, tx0, dy + sy0, shine=shine)
+
+    def _get_snow_stamp(self, r: int) -> np.ndarray:
+        hit = self._snow_stamps.get(r)
+        if hit is not None:
+            return hit
+        sz = (r + 1) * 2 + 1
+        c = r + 1
+        oy, ox = np.ogrid[:sz, :sz]
+        d2 = (ox - c) ** 2 + (oy - c) ** 2
+        st = np.zeros((sz, sz, 4), dtype=np.uint8)
+        core = d2 <= r * r
+        rim = (~core) & (d2 <= (r + 1) * (r + 1))
+        st[core] = (252, 250, 255, 255)
+        st[rim] = (225 // 2, 205 // 2, 185 // 2, 128)
+        self._snow_stamps[r] = st
+        return st
 
     def _draw_snow(self, buf: np.ndarray, W: int, H: int, dp: float):
         for f in self.flakes:
-            cx, cy = int(round(f.x)), int(round(f.y))
-            r = max(1, int(round(f.radius * dp * 0.75)))
             alpha = 230 if f.settled <= 0 else int(230 * min(1.0, f.settled / 0.4))
             if alpha <= 5:
                 continue
-            for oy in range(-r - 1, r + 2):
-                ty = cy + oy
-                if ty < 0 or ty >= H:
+            cx, cy = int(round(f.x)), int(round(f.y))
+            r = max(1, int(round(f.radius * dp * 0.75)))
+            st = self._get_snow_stamp(r)
+            if alpha >= 225:
+                self._blit_premul_bgra(buf, st, cx - (r + 1), cy - (r + 1))
+            else:
+                st_f = ((st.astype(np.uint16) * alpha) // 255).astype(np.uint8)
+                self._blit_premul_bgra(buf, st_f, cx - (r + 1), cy - (r + 1))
+
+    def _get_bit_stamp(self, kind: int) -> tuple[np.ndarray, int, int]:
+        hit = self._bit_stamps.get(kind)
+        if hit is not None:
+            return hit
+        if kind == 2:
+            rh, rv = 1, 2
+            c_hi, c_lo = (78, 184, 232), (46, 104, 156)
+        elif kind == 3:
+            rh, rv = 2, 2
+            c_hi, c_lo = (178, 248, 255), (118, 236, 168)
+        elif kind == 0:
+            rh, rv = 2, 4
+            c_hi, c_lo = (255, 250, 236), (236, 196, 122)
+        else:
+            rh, rv = 1, 1
+            c_hi, c_lo = (255, 250, 236), (236, 196, 122)
+        st = np.zeros((rv * 2 + 1, rh * 2 + 1, 4), dtype=np.uint8)
+        for oy in range(-rv, rv + 1):
+            for ox in range(-rh, rh + 1):
+                if kind == 3 and abs(ox) + abs(oy) > 2:
                     continue
-                for ox in range(-r - 1, r + 2):
-                    tx = cx + ox
-                    if tx < 0 or tx >= W:
-                        continue
-                    d2 = ox * ox + oy * oy
-                    if d2 <= r * r:
-                        # Proper Porter-Duff over so fading flakes never darken opaque pond water
-                        fa = alpha / 255.0
-                        inv = 1.0 - fa
-                        buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + 252.0 * fa))
-                        buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + 250.0 * fa))
-                        buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + 255.0 * fa))
-                        buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + alpha)))
-                    elif d2 <= (r + 1) * (r + 1):
-                        # Soft pale-ice outline for contrast on light windows!
-                        a = alpha // 2
-                        fa = a / 255.0
-                        inv = 1.0 - fa
-                        buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + 225.0 * fa))
-                        buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + 205.0 * fa))
-                        buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + 185.0 * fa))
-                        buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + a)))
+                is_hi = (
+                    (kind in (0, 1) and (ox * ox + oy * oy * 2 <= 3 or (kind == 0 and ox * ox * 2 + oy * oy <= 2)))
+                    or (kind in (2, 3) and abs(ox) + abs(oy) <= 1)
+                )
+                b, g, r = c_hi if is_hi else c_lo
+                st[oy + rv, ox + rh] = (b, g, r, 255)
+        res = (st, rh, rv)
+        self._bit_stamps[kind] = res
+        return res
 
     def _draw_bits(self, buf: np.ndarray, W: int, H: int):
         for b in self.bits:
@@ -1454,37 +1539,12 @@ class GardenManager:
             if a <= 0:
                 continue
             cx, cy = int(round(b.x)), int(round(b.y))
-            if b.kind == 2:
-                # Warm organic amber/kraft fertilizer granules with crisp dark outline pixel
-                rh, rv = 1, 2
-                c_hi, c_lo = (232, 184, 78), (156, 104, 46)
-            elif b.kind == 3:
-                # Twinkling golden-mint nutrient star on fertilized plants
-                rh, rv = 2, 2
-                c_hi, c_lo = (255, 248, 178), (168, 236, 118)
+            st, rh, rv = self._get_bit_stamp(b.kind)
+            if a >= 254:
+                self._blit_premul_bgra(buf, st, cx - rh, cy - rv)
             else:
-                rh, rv = (2, 4) if b.kind == 0 else (1, 1)
-                c_hi, c_lo = (236, 250, 255), (122, 196, 236)
-
-            fa = a / 255.0
-            inv = 1.0 - fa
-            for oy in range(-rv, rv + 1):
-                ty = cy + oy
-                if ty < 0 or ty >= H:
-                    continue
-                for ox in range(-rh, rh + 1):
-                    if b.kind == 3 and abs(ox) + abs(oy) > 2:
-                        continue  # plus-shaped tiny sparkle star!
-                    tx = cx + ox
-                    if tx < 0 or tx >= W:
-                        continue
-                    r, g, bl = c_lo
-                    if (b.kind in (0, 1) and (ox * ox + oy * oy * 2 <= 3 or (b.kind == 0 and ox * ox * 2 + oy * oy <= 2))) or (b.kind in (2, 3) and abs(ox) + abs(oy) <= 1):
-                        r, g, bl = c_hi
-                    buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + bl * fa))
-                    buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + g * fa))
-                    buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + r * fa))
-                    buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + a)))
+                st_f = ((st.astype(np.uint16) * a) // 255).astype(np.uint8)
+                self._blit_premul_bgra(buf, st_f, cx - rh, cy - rv)
 
     def update_fireflies(self, dt: float, W: int, H: int, dp: float, enabled: bool):
         if not enabled:
@@ -1518,40 +1578,33 @@ class GardenManager:
                 ff.y = H - 8 * dp
                 ff.vy = -abs(ff.vy)
 
+    def _get_firefly_stamp(self, dp: float) -> np.ndarray:
+        if self._ff_stamp is not None and abs(self._ff_stamp_dp - dp) < 0.05:
+            return self._ff_stamp
+        r = max(2, int(round(2.0 * dp)))
+        sz = (r + 1) * 2 + 1
+        c = r + 1
+        oy, ox = np.ogrid[:sz, :sz]
+        d2 = (ox - c) ** 2 + (oy - c) ** 2
+        st = np.zeros((sz, sz, 4), dtype=np.uint8)
+        core = d2 <= 1
+        halo = (~core) & (d2 <= (r + 1) * (r + 1))
+        st[core] = (168, 248, 255, 255)
+        st[halo] = (135 * 38 // 100, 242 * 38 // 100, 225 * 38 // 100, 97)
+        self._ff_stamp = st
+        self._ff_stamp_dp = dp
+        return st
+
     def _draw_fireflies(self, buf: np.ndarray, W: int, H: int, dp: float):
+        st = self._get_firefly_stamp(dp)
+        half = st.shape[0] // 2
         for ff in self.fireflies:
             glow = 0.45 + 0.55 * max(0.0, math.sin(self.weather_t * 3.1 + ff.phase))
             a_core = int(235 * glow)
             if a_core <= 20:
                 continue
-            cx, cy = int(round(ff.x)), int(round(ff.y))
-            r = max(1, int(round(ff.radius)))
-            for oy in range(-r - 1, r + 2):
-                ty = cy + oy
-                if ty < 0 or ty >= H:
-                    continue
-                for ox in range(-r - 1, r + 2):
-                    tx = cx + ox
-                    if tx < 0 or tx >= W:
-                        continue
-                    d2 = ox * ox + oy * oy
-                    if d2 <= 1:
-                        fa = a_core / 255.0
-                        inv = 1.0 - fa
-                        # Warm chartreuse-gold firefly core
-                        cr, cg, cb = 255.0, 248.0, 168.0
-                        buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + cb * fa))
-                        buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + cg * fa))
-                        buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + cr * fa))
-                        buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + a_core)))
-                    elif d2 <= (r + 1) * (r + 1):
-                        ha = int(a_core * 0.38)
-                        fa = ha / 255.0
-                        inv = 1.0 - fa
-                        buf[ty, tx, 0] = min(255, int(buf[ty, tx, 0] * inv + 135.0 * fa))
-                        buf[ty, tx, 1] = min(255, int(buf[ty, tx, 1] * inv + 242.0 * fa))
-                        buf[ty, tx, 2] = min(255, int(buf[ty, tx, 2] * inv + 225.0 * fa))
-                        buf[ty, tx, 3] = min(255, max(int(buf[ty, tx, 3]), int(buf[ty, tx, 3] * inv + ha)))
+            st_f = ((st.astype(np.uint16) * a_core) // 255).astype(np.uint8)
+            self._blit_premul_bgra(buf, st_f, int(round(ff.x)) - half, int(round(ff.y)) - half)
 
     def update_rain(self, dt: float, g: Garden, W: int, H: int, dpi: int, lawn: float, pond_mode: bool, enabled: bool):
         if not enabled:
@@ -1605,26 +1658,39 @@ class GardenManager:
                 d.splash_y = random.uniform(surface_y, float(floor_y)) if pond_mode else float(floor_y)
 
     def _draw_rain(self, buf: np.ndarray, W: int, H: int, dp: float):
-        a = 185
-        fa = a / 255.0
-        inv = 1.0 - fa
-        for d in self.rain_drops:
-            steps = max(4, int(round(d.length)))
-            dx_step = (d.vx / max(1.0, d.vy))
-            for i in range(steps):
-                px = int(round(d.x - dx_step * i))
-                py = int(round(d.y - i))
-                if 0 <= px < W and 0 <= py < H:
-                    fade = (1.0 - i / max(1.0, float(steps))) * fa
-                    finv = 1.0 - fade
-                    buf[py, px, 0] = min(255, int(buf[py, px, 0] * finv + 252.0 * fade))
-                    buf[py, px, 1] = min(255, int(buf[py, px, 1] * finv + 230.0 * fade))
-                    buf[py, px, 2] = min(255, int(buf[py, px, 2] * finv + 184.0 * fade))
-                    buf[py, px, 3] = min(255, max(int(buf[py, px, 3]), int(buf[py, px, 3] * finv + a * (1.0 - i / max(1.0, float(steps))))))
-                    if dp >= 1.25 and px + 1 < W:
-                        f2 = fade * 0.45
-                        i2 = 1.0 - f2
-                        buf[py, px + 1, 0] = min(255, int(buf[py, px + 1, 0] * i2 + 240.0 * f2))
-                        buf[py, px + 1, 1] = min(255, int(buf[py, px + 1, 1] * i2 + 216.0 * f2))
-                        buf[py, px + 1, 2] = min(255, int(buf[py, px + 1, 2] * i2 + 170.0 * f2))
-                        buf[py, px + 1, 3] = min(255, max(int(buf[py, px + 1, 3]), int(buf[py, px + 1, 3] * i2 + a * 0.45)))
+        n = len(self.rain_drops)
+        if not n:
+            return
+        dx_a = np.array([d.x for d in self.rain_drops], dtype=np.float32)[:, None]
+        dy_a = np.array([d.y for d in self.rain_drops], dtype=np.float32)[:, None]
+        sl_a = np.array([d.vx / max(1.0, d.vy) for d in self.rain_drops], dtype=np.float32)[:, None]
+        steps = max(5, min(12, int(round(9.0 * dp))))
+        ks = np.arange(steps, dtype=np.float32)[None, :]
+        px = np.rint(dx_a - sl_a * ks).astype(np.int32)
+        py = np.rint(dy_a - ks).astype(np.int32)
+        fade = np.rint(185.0 * (1.0 - ks / float(steps))).astype(np.uint16)
+        fade_full = np.broadcast_to(fade, px.shape)
+        valid = (px >= 0) & (px < W) & (py >= 0) & (py < H) & (fade_full > 6)
+        if not np.any(valid):
+            return
+        px_v = px[valid]
+        py_v = py[valid]
+        al = fade_full[valid][:, None]
+        inv = 255 - al
+        dst = buf[py_v, px_v].astype(np.uint16)
+        buf[py_v, px_v, 0] = np.minimum(255, (dst[:, 0:1] * inv + 252 * al) // 255)[:, 0].astype(np.uint8)
+        buf[py_v, px_v, 1] = np.minimum(255, (dst[:, 1:2] * inv + 230 * al) // 255)[:, 0].astype(np.uint8)
+        buf[py_v, px_v, 2] = np.minimum(255, (dst[:, 2:3] * inv + 184 * al) // 255)[:, 0].astype(np.uint8)
+        buf[py_v, px_v, 3] = np.minimum(255, np.maximum(dst[:, 3:4], (dst[:, 3:4] * inv) // 255 + al))[:, 0].astype(np.uint8)
+        if dp >= 1.25:
+            m2 = px_v + 1 < W
+            if np.any(m2):
+                px2 = px_v[m2] + 1
+                py2 = py_v[m2]
+                al2 = (al[m2] * 45) // 100
+                inv2 = 255 - al2
+                dst2 = buf[py2, px2].astype(np.uint16)
+                buf[py2, px2, 0] = np.minimum(255, (dst2[:, 0:1] * inv2 + 240 * al2) // 255)[:, 0].astype(np.uint8)
+                buf[py2, px2, 1] = np.minimum(255, (dst2[:, 1:2] * inv2 + 216 * al2) // 255)[:, 0].astype(np.uint8)
+                buf[py2, px2, 2] = np.minimum(255, (dst2[:, 2:3] * inv2 + 170 * al2) // 255)[:, 0].astype(np.uint8)
+                buf[py2, px2, 3] = np.minimum(255, np.maximum(dst2[:, 3:4], (dst2[:, 3:4] * inv2) // 255 + al2))[:, 0].astype(np.uint8)

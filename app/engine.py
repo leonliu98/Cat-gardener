@@ -17,7 +17,7 @@ from .config import (
 )
 from .environment import (
     LiveWeatherClient, TIME_LABELS, WEATHER_LABELS,
-    resolve_time_phase, tint_cat_rgba_copy,
+    resolve_time_phase, tint_cat_bgra_copy,
 )
 from .garden import GardenManager
 from .panel import SettingsPanel
@@ -41,7 +41,7 @@ from .win32_api import (
 
 
 def _compose_bubble_above(cat_bmp: Bitmap, bubble: Bitmap | None, bob_px: int = 0) -> tuple[Bitmap, int, int]:
-    """Composite a comic speech bubble cleanly above a cat bitmap.
+    """Composite a comic speech bubble cleanly above a premultiplied BGRA cat bitmap.
     Returns (combined_bmp, off_x, off_y) relative to cat's top-left.
     """
     if bubble is None:
@@ -49,45 +49,33 @@ def _compose_bubble_above(cat_bmp: Bitmap, bubble: Bitmap | None, bob_px: int = 
     gap = 4
     W = max(cat_bmp.w, bubble.w)
     H = cat_bmp.h + bubble.h + gap
-    rgba = np.zeros((H, W, 4), dtype=np.uint8)
+    bgra = np.zeros((H, W, 4), dtype=np.uint8)
     cx = (W - cat_bmp.w) // 2
     by = max(0, bob_px)
     bx = (W - bubble.w) // 2
     cy = bubble.h + gap
 
-    rgba[cy:cy + cat_bmp.h, cx:cx + cat_bmp.w] = cat_bmp.rgba
-    # Alpha-blend bubble over top
-    sub = rgba[by:by + bubble.h, bx:bx + bubble.w].astype(np.float32)
-    src = bubble.rgba.astype(np.float32)
-    a = src[..., 3:4] / 255.0
-    sub[..., :3] = src[..., :3] * a + sub[..., :3] * (1.0 - a)
-    sub[..., 3:4] = np.clip(src[..., 3:4] + sub[..., 3:4] * (1.0 - a), 0, 255)
-    rgba[by:by + bubble.h, bx:bx + bubble.w] = np.clip(sub, 0, 255).astype(np.uint8)
-    return Bitmap(rgba), -cx, -cy
+    bgra[cy:cy + cat_bmp.h, cx:cx + cat_bmp.w] = cat_bmp.bgra
+    # Premultiplied Porter-Duff over
+    roi = bgra[by:by + bubble.h, bx:bx + bubble.w]
+    inv = (255 - bubble.bgra[..., 3:4]).astype(np.uint16)
+    bgra[by:by + bubble.h, bx:bx + bubble.w] = np.minimum(
+        255, (roi.astype(np.uint16) * inv) // 255 + bubble.bgra
+    ).astype(np.uint8)
+    return Bitmap(bgra=bgra), -cx, -cy
 
 
 def _crossfade_bitmaps(prev_b: Bitmap, cur_b: Bitmap, t: float) -> tuple[Bitmap, int, int]:
     W = max(cur_b.w, prev_b.w)
     H = max(cur_b.h, prev_b.h)
-    rgba = np.zeros((H, W, 4), dtype=np.float32)
     p0x, p0y = (W - prev_b.w) // 2, H - prev_b.h
     p1x, p1y = (W - cur_b.w) // 2, H - cur_b.h
-
-    s0 = prev_b.rgba.astype(np.float32)
-    s1 = cur_b.rgba.astype(np.float32)
-    # Weight RGB by alpha * fade weight, then divide back cleanly
-    w0 = (s0[..., 3:4] / 255.0) * (1.0 - t)
-    w1 = (s1[..., 3:4] / 255.0) * t
-    rgba[p0y:p0y + prev_b.h, p0x:p0x + prev_b.w, :3] += s0[..., :3] * w0
-    rgba[p0y:p0y + prev_b.h, p0x:p0x + prev_b.w, 3:4] += w0 * 255.0
-    rgba[p1y:p1y + cur_b.h, p1x:p1x + cur_b.w, :3] += s1[..., :3] * w1
-    rgba[p1y:p1y + cur_b.h, p1x:p1x + cur_b.w, 3:4] += w1 * 255.0
-
-    a_out = np.clip(rgba[..., 3:4], 0, 255)
-    safe_a = np.maximum(a_out / 255.0, 1e-4)
-    rgba[..., :3] = np.where(a_out > 0, np.clip(rgba[..., :3] / safe_a, 0, 255), 0)
-    rgba[..., 3:4] = a_out
-    return Bitmap(rgba.astype(np.uint8)), -((W - cur_b.w) // 2), -(H - cur_b.h)
+    w1 = max(0, min(255, int(round(t * 255.0))))
+    w0 = 255 - w1
+    acc = np.zeros((H, W, 4), dtype=np.uint16)
+    acc[p0y:p0y + prev_b.h, p0x:p0x + prev_b.w] += (prev_b.bgra.astype(np.uint16) * w0) // 255
+    acc[p1y:p1y + cur_b.h, p1x:p1x + cur_b.w] += (cur_b.bgra.astype(np.uint16) * w1) // 255
+    return Bitmap(bgra=np.minimum(255, acc).astype(np.uint8)), -((W - cur_b.w) // 2), -(H - cur_b.h)
 
 
 class WindowGardenerEngine:
@@ -104,6 +92,10 @@ class WindowGardenerEngine:
         self.garden_mgr = GardenManager(self.decor_assets)
         self.weather_client = LiveWeatherClient()
         self._last_env_sig = None
+        self._cat_tint_cache: dict[tuple[int, str, str], np.ndarray] = {}
+        self._cat_tint_sig: tuple[str, str] | None = None
+        self._last_cat_push: tuple[int, int, int, int, int] | None = None
+        self._sprite_visible = False
         if self.cfg.weather_mode == "auto":
             self.weather_client.maybe_poll()
         self.sprites: CatSpriteSet | None = None
@@ -255,6 +247,8 @@ class WindowGardenerEngine:
         self.cat_scale = (41.0 * dp) / HAT_SPEC * self.cfg.cat_mul
         self.plant_scale = (30.0 * dp) / PLANT_SPEC * self.cfg.plant_mul
         if rebuild_cats or self.sprites is None:
+            self._cat_tint_cache.clear()
+            self._last_cat_push = None
             self.sprites = CatSpriteSet(self.cfg.breed, self.cfg.christmas_outfit, self.cat_scale)
             if self.swap_active and self.swap_new_breed:
                 self.swap_sprites = CatSpriteSet(self.swap_new_breed, self.cfg.christmas_outfit, self.cat_scale)
@@ -284,11 +278,25 @@ class WindowGardenerEngine:
         weather = self.weather_client.resolve_weather(self.cfg.weather_mode, self.cfg.snow_enabled)
         return phase, weather
 
-    def _tinted_cat_bytes(self, bmp: Bitmap) -> bytes:
+    def _tinted_cat_bgra(self, bmp: Bitmap, ephemeral: bool = False) -> np.ndarray:
         phase, weather = self._current_env()
         if phase == "noon" and weather != "rain":
-            return bmp.bgra_bytes
-        return Bitmap(tint_cat_rgba_copy(bmp.rgba, phase, weather)).bgra_bytes
+            return bmp.bgra
+        if ephemeral:
+            return tint_cat_bgra_copy(bmp.bgra, phase, weather)
+        sig = (phase, weather)
+        if self._cat_tint_sig != sig:
+            self._cat_tint_cache.clear()
+            self._cat_tint_sig = sig
+        key = (id(bmp), phase, weather)
+        cached = self._cat_tint_cache.get(key)
+        if cached is not None:
+            return cached
+        if len(self._cat_tint_cache) > 96:
+            self._cat_tint_cache.clear()
+        tinted = tint_cat_bgra_copy(bmp.bgra, phase, weather)
+        self._cat_tint_cache[key] = tinted
+        return tinted
 
     def toggle_option(self, key: str):
         if key == "outfit":
@@ -557,9 +565,14 @@ class WindowGardenerEngine:
                 sx += ox
                 sy += oy
             user32.ShowWindow(self.hwnd_sprite, SW_SHOWNOACTIVATE)
-            self.cat_surf.push_bytes(self.hwnd_sprite, sx, sy, old_bmp.w, old_bmp.h, self._tinted_cat_bytes(old_bmp))
+            self._sprite_visible = True
+            self._last_cat_push = None
+            self.cat_surf.push_bytes(self.hwnd_sprite, sx, sy, old_bmp.w, old_bmp.h, self._tinted_cat_bgra(old_bmp, ephemeral=bool(old_bubble)))
         else:
-            user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
+            if self._sprite_visible:
+                user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
+                self._sprite_visible = False
+                self._last_cat_push = None
 
         # Draw new cat on hwnd_swap
         if self.swap_sprites:
@@ -602,7 +615,7 @@ class WindowGardenerEngine:
                 nx += ox
                 ny += oy
             user32.ShowWindow(self.hwnd_swap, SW_SHOWNOACTIVATE)
-            self.swap_surf.push_bytes(self.hwnd_swap, nx, ny, nbmp.w, nbmp.h, self._tinted_cat_bytes(nbmp))
+            self.swap_surf.push_bytes(self.hwnd_swap, nx, ny, nbmp.w, nbmp.h, self._tinted_cat_bgra(nbmp, ephemeral=bool(new_bubble)))
 
     # ---- Window Discovery & Geometry ----
     def _is_our_window(self, hwnd) -> bool:
@@ -1162,16 +1175,16 @@ class WindowGardenerEngine:
         sdx, sup = self._fert_spout() if self.job == 8 else self._water_spout()
         cat_on_sill = ((self.target == gw) or on_taskbar) and not self.dragging and not self.drop_falling and not self.climb_up and not self.ledge_up
         cat_moving = cat_on_sill and (self.state in ("crawl", "land", "leap") or self.swap_active)
-        bgra_bytes = self.garden_mgr.render_strip(
+        bgra_arr = self.garden_mgr.render_strip(
             g, W, H, self.dpi, self.cfg.lawn,
             self.cfg.christmas_tree, self.cfg.snow_enabled, dt,
             self.job, self.job_plant, self.frame, self.x, sdx, sup,
             cat_on_sill=cat_on_sill, cat_moving=cat_moving,
             pond_mode=self.cfg.pond_mode,
             time_phase=eff_phase, weather=eff_weather,
-            fade_k=self.garden_fade_k,
+            fade_k=self.garden_fade_k, as_array=True,
         )
-        self.garden_surf.push_bytes(self.hwnd_garden, x0, top_y - H, W, H, bgra_bytes)
+        self.garden_surf.push_bytes(self.hwnd_garden, x0, top_y - H, W, H, bgra_arr)
         need_raise = (not self.garden_visible) or (gw != self._last_garden_hwnd) or (want_mode != prev_mode)
         self._last_garden_hwnd = gw
         if not self.garden_visible:
@@ -1222,7 +1235,10 @@ class WindowGardenerEngine:
             self.xf_t = min(1.0, self.xf_t + dt / self.xf_dur)
 
         if self.paused:
-            user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
+            if self._sprite_visible:
+                user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
+                self._sprite_visible = False
+                self._last_cat_push = None
             user32.ShowWindow(self.hwnd_swap, SW_HIDE)
             self._hide_garden()
             return
@@ -1749,9 +1765,19 @@ class WindowGardenerEngine:
                 self.job_win = None
                 self._set_pour_front(False)
 
-        # Garden render tick (synced to selected FPS)
-        if pnow - self.last_garden_perf >= garden_interval * 0.9:
-            gdt = min(0.2, pnow - self.last_garden_perf) if self.last_garden_perf else garden_interval
+        # Garden render tick (synced to selected FPS when active; relaxes to 24 FPS on calm stationary garden)
+        _, eff_weather = self._current_env()
+        garden_calm = (
+            not self.cfg.pond_mode
+            and eff_weather == "sunny"
+            and self.job == 0
+            and not self.dragging
+            and self.state in ("idle", "loaf", "sleep", "rest", "pet1", "pet2")
+            and not self.garden_mgr.has_active_fx()
+        )
+        eff_garden_interval = max(garden_interval, 1.0 / 24.0) if garden_calm else garden_interval
+        if pnow - self.last_garden_perf >= eff_garden_interval * 0.9:
+            gdt = min(0.2, pnow - self.last_garden_perf) if self.last_garden_perf else eff_garden_interval
             self.last_garden_perf = pnow
             self._update_garden(gdt)
 
@@ -1772,7 +1798,10 @@ class WindowGardenerEngine:
         sx, sy, sw, sh = self._compute_position()
         in_transit = self.dragging or self.drop_falling or self.walk_home or self.climb_up or self.state in ("fall", "land")
         if not in_transit and self.target and self._is_covered((sx, sy, sx + sw, sy + sh), self.target):
-            user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
+            if self._sprite_visible:
+                user32.ShowWindow(self.hwnd_sprite, SW_HIDE)
+                self._sprite_visible = False
+                self._last_cat_push = None
             return
 
         if self.dragging:
@@ -1781,12 +1810,21 @@ class WindowGardenerEngine:
         elif now - self.last_raise > (200 if self.pour_front else 1500):
             self._raise_stack()
 
-        user32.ShowWindow(self.hwnd_sprite, SW_SHOWNOACTIVATE)
+        if not self._sprite_visible:
+            user32.ShowWindow(self.hwnd_sprite, SW_SHOWNOACTIVATE)
+            self._sprite_visible = True
+            self._last_cat_push = None
         bmp = self._current_bitmap()
         off_x, off_y = 0, 0
+        is_ephemeral = False
         if self.xf_t < 1.0 and self.xf_prev is not None:
             bmp, off_x, off_y = _crossfade_bitmaps(self.xf_prev, bmp, self.xf_t)
-        self.cat_surf.push_bytes(self.hwnd_sprite, sx + off_x, sy + off_y, bmp.w, bmp.h, self._tinted_cat_bytes(bmp))
+            is_ephemeral = True
+        cat_arr = self._tinted_cat_bgra(bmp, ephemeral=is_ephemeral)
+        push_sig = (sx + off_x, sy + off_y, bmp.w, bmp.h, id(cat_arr))
+        if is_ephemeral or push_sig != self._last_cat_push:
+            self._last_cat_push = push_sig
+            self.cat_surf.push_bytes(self.hwnd_sprite, sx + off_x, sy + off_y, bmp.w, bmp.h, cat_arr)
 
     # ---- Tray & Window Procedures ----
     def _add_tray_icon(self):
